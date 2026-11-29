@@ -79,7 +79,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/normalize.css" />
-    <link rel="stylesheet" href="css/style.css?v=29" />
+    <link rel="stylesheet" href="css/style.css?v=32" />
     <link rel="stylesheet" href="https://unpkg.com/aos@next/dist/aos.css" />
   </head>
   <body>
@@ -325,6 +325,25 @@
                       ></path>
                     </svg>
                   </button>
+                  <button
+                    class="topic-nav-btn"
+                    id="compare-btn"
+                    type="button"
+                    aria-pressed="false"
+                    aria-label="Compare: pin this topic, then choose another to see where both occur"
+                    title="Compare: pin this topic, then choose another to see where both occur"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <circle cx="9" cy="12" r="6" stroke="#5fc8ff" fill="rgba(95, 200, 255, 0.35)"></circle>
+                      <circle cx="15" cy="12" r="6" stroke="#ff6ebe" fill="rgba(255, 110, 190, 0.35)"></circle>
+                    </svg>
+                  </button>
                 </span>
               </span>
               <span class="topic-search-controls">
@@ -396,13 +415,20 @@
                 title="Read every verse for this topic in one list"
                 hidden
               ></button>
+              <div class="overview-controls">
+              <div class="jump-control verses-sort overview-view" id="overview-view" role="group" aria-label="Overview layout" hidden>
+                <button type="button" class="jump-button" data-overview-view="books" title="Book cards with a square per chapter">Books</button>
+                <button type="button" class="jump-button" data-overview-view="arcs" title="Arcs from each Old Testament prophecy to its New Testament fulfilment">Arcs</button>
+              </div>
               <div class="jump-control verses-sort book-order" id="book-order" role="group" aria-label="Book order">
                 <button type="button" class="jump-button" data-book-order="canon" title="Bible order, Genesis to Revelation">Canon</button>
                 <button type="button" class="jump-button" data-book-order="date" title="Order the books by when they were written">Date</button>
                 <button type="button" class="jump-button" data-book-order="author" title="Keep each author's books together, earliest author first">Author</button>
                 <button type="button" class="jump-button" data-book-order="genre" title="Group the books by kind: Law, History, Poetry...">Genre</button>
               </div>
+              </div>
               <div class="topic-spread" id="topic-spread" hidden></div>
+              <div class="compare-chip" id="compare-chip" hidden></div>
             </div>
             <div class="treemap" id="treemap"></div>
           </div>
@@ -678,7 +704,7 @@
       </footer>
     </div>
     <script src="js/book-metadata.js?v=3"></script>
-    <script src="js/app.js?v=86"></script>
+    <script src="js/app.js?v=90"></script>
     <script src="https://unpkg.com/aos@next/dist/aos.js"></script>
     <script>
       AOS.init();

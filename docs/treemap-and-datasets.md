@@ -103,8 +103,13 @@ but not how many, and a chapter is the unit people navigate by.
   Psalms' 150 cells get 9px while everything else gets 14px).
   `scripts/verify-treemap-packing.js` prints the result for HD and 4K.
 - **Hover / click** - a hit cell shows "Isaiah 53 · 9 verses" plus up to 6
-  refs with text; clicking opens `showVerseModal` for that chapter. The count
-  badge is the book's number of distinct verses.
+  refs with text. Clicking goes straight to that chapter in the Chapter state
+  (`openChapterInState3`, at the first topic verse), where the topic's verses
+  are highlighted in context; Back returns to the Bible state. It opened a
+  popup list until Nov 2026, dropped as one layer too many. The popup
+  (`showVerseModal`) remains on the count badge (the book's distinct verses)
+  and, while comparing, on squares the pinned topic touches, since the
+  Chapter state can highlight only the current topic.
 
 **Nave's positions (fixed Nov 2026)**: `scripts/parse-topics.js` used to
 place each verse by an estimate (`(chapter-1) * bookTotal/150 + verse`, from

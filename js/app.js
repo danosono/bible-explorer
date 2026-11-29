@@ -656,7 +656,8 @@ const getPinLineWidthPercent = (verseCount) => {
 // default ("Click to view full range") is used instead once a modal is
 // already open (e.g. hovering a verse-line/list-item inside it), where
 // there's no card-click action to describe.
-const OVERVIEW_CELL_CLICK_HINT = "Click this chapter square to list its verses.\nClick the book card to view verses separated into chapter cards.";
+const OVERVIEW_CELL_CLICK_HINT = "Click this chapter square to read the chapter with these verses highlighted.\nClick the book card to view verses separated into chapter cards.";
+const OVERVIEW_CELL_COMPARE_CLICK_HINT = "Click this chapter square to list these verses.";
 const BOOK_VIEW_PIN_CLICK_HINT = "Click this line indicator to view a list of all verses in this chapter.\nClick the chapter card to view topic verses in context with all verses in this chapter.";
 
 // Number of vertical "bands" pin-lines are grouped into, so a reference's
@@ -947,7 +948,20 @@ const showPlainTooltip = (e, text) => {
   if (currentTooltip) currentTooltip.remove();
 
   const tooltip = document.createElement('tip');
-  tooltip.textContent = text;
+  // A blank line in the text marks a section break (heading / verses /
+  // click hint); each section becomes its own block, with a small gap
+  // between them set in CSS (.tip-block) rather than a whole empty line.
+  const sections = String(text).split("\n\n");
+  if (sections.length > 1) {
+    sections.forEach((section) => {
+      const block = document.createElement("div");
+      block.className = "tip-block";
+      block.textContent = section;
+      tooltip.appendChild(block);
+    });
+  } else {
+    tooltip.textContent = text;
+  }
   tooltip.dataset.content = text;
   document.body.appendChild(tooltip);
   currentTooltip = tooltip;
@@ -1640,6 +1654,7 @@ const updateProofreadNotice = () => {
 const updateCurrentTopicLabel = () => {
   updateVersesCta();
   updateTopicSpread();
+  updateCompareUI();
   updateProofreadNotice();
   if (!currentTopicEl) return;
   const label = getCurrentTopicDisplayText({ includeVerseCount: true });
@@ -1714,6 +1729,11 @@ const buildStateUrl = () => {
   } else {
     url.searchParams.delete("ch");
     url.searchParams.delete("v");
+  }
+  if (stateValue === 1 && isArcsView()) {
+    url.searchParams.set("view", "arcs");
+  } else {
+    url.searchParams.delete("view");
   }
   return url;
 };
@@ -1801,14 +1821,18 @@ const parseUrlNavState = (params) => {
     const bookName = BOOK_NAMES[bookId] || book?.name || bookId;
     readRef = { refText: `${bookName} ${chapter}:${verse}`, chapter, verse };
   }
-  return { stateValue, bookId, readRef };
+  const view = stateValue === 1 && params.get("view") === "arcs" ? "arcs" : "books";
+  return { stateValue, bookId, readRef, view };
 };
 
 // Applies a parsed URL position to the app (popstate + boot deep links).
 // Callers set isRestoringHistory around this so the renders it triggers
 // can't push new entries mid-restore.
 const applyUrlNavState = (params) => {
-  const { stateValue, bookId, readRef } = parseUrlNavState(params);
+  const { stateValue, bookId, readRef, view } = parseUrlNavState(params);
+  // Only an Overview URL says which Overview layout it means; leaving for
+  // the Book/Chapter/Verses states keeps whichever one was showing.
+  if (stateValue === 1) overviewViewMode = view;
   if (stateValue >= 2) {
     selectedBookId = bookId;
     selectedReadReference = readRef;
@@ -2229,6 +2253,90 @@ const getBookOrderSortKey = (mode, bookId, authorStarts) => {
   return 0;
 };
 
+// ---- Compare two topics (Overview) -----------------------------------------
+// The pinned comparison topic is held as a plain topic object, a snapshot
+// of what was on screen when it was pinned (subtopic filter applied), so it
+// survives topic and dataset changes. Session only: not stored, not in the
+// URL (restoring it on boot would mean loading a second dataset file).
+let compareTopic = null;
+
+const snapshotCurrentTopicForCompare = () => {
+  const topicObj = selectedTopic ? topicsData[selectedTopic] : null;
+  if (!topicObj || !topicObj.references) return null;
+  const references = {};
+  Object.entries(topicObj.references).forEach(([bookId, entries]) => {
+    const kept = (Array.isArray(entries) ? entries : [])
+      .filter((entry) => verseMatchesSubtopic(entry.subtopics))
+      .map((entry) => ({ subtopics: entry.subtopics, refs: entry.refs }));
+    if (kept.length) references[bookId] = kept;
+  });
+  const subtopic = selectedSubtopic && subtopicFilterInfo.enabled ? `: ${selectedSubtopic}` : "";
+  return { name: `${topicObj.name || selectedTopic}${subtopic}`, references };
+};
+
+// The chip under the Overview header doubles as the colour legend: current
+// topic, pinned topic, and how often the two meet.
+const updateCompareUI = () => {
+  const btn = document.getElementById("compare-btn");
+  if (btn) {
+    btn.disabled = !compareTopic && !selectedTopic;
+    btn.setAttribute("aria-pressed", String(Boolean(compareTopic)));
+    btn.title = compareTopic
+      ? "Stop comparing"
+      : "Compare: pin this topic, then choose another to see where both occur";
+    btn.setAttribute("aria-label", btn.title);
+  }
+  const chip = document.getElementById("compare-chip");
+  if (!chip) return;
+  chip.hidden = !compareTopic;
+  chip.textContent = "";
+  if (!compareTopic) return;
+
+  const topicObj = selectedTopic ? topicsData[selectedTopic] : null;
+  const modelA = buildTopicModel(topicObj, (entry) => verseMatchesSubtopic(entry.subtopics));
+  const modelB = buildTopicModel(compareTopic);
+  let sharedBooks = 0;
+  let sharedChapters = 0;
+  Object.keys(modelA.books).forEach((bookId) => {
+    const other = modelB.books[bookId];
+    if (!other) return;
+    sharedBooks += 1;
+    modelA.books[bookId].chapters.forEach((_, chapter) => {
+      if (other.chapters.has(chapter)) sharedChapters += 1;
+    });
+  });
+
+  const addItem = (swatchClass, text) => {
+    const item = document.createElement("span");
+    item.className = "compare-chip-item";
+    const swatch = document.createElement("span");
+    swatch.className = `compare-swatch ${swatchClass}`;
+    const label = document.createElement("span");
+    label.textContent = text;
+    item.append(swatch, label);
+    chip.appendChild(item);
+  };
+  addItem("compare-swatch--a", topicObj ? (topicObj.name || selectedTopic) : "Choose a topic");
+  addItem("compare-swatch--b", compareTopic.name);
+  const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  addItem("compare-swatch--ab", `Both: ${plural(sharedBooks, "book")}, ${plural(sharedChapters, "chapter")}`);
+
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "compare-chip-clear";
+  clear.textContent = "×";
+  clear.title = "Stop comparing";
+  clear.setAttribute("aria-label", "Stop comparing");
+  clear.addEventListener("click", () => setCompareTopic(null));
+  chip.appendChild(clear);
+};
+
+const setCompareTopic = (topicObj) => {
+  compareTopic = topicObj;
+  updateCompareUI();
+  if (getCurrentState() === 1) renderTreemap(booksData, selectedTopic);
+};
+
 const setStoredTopic = (topicName) => {
   try {
     if (topicName) {
@@ -2574,6 +2682,23 @@ document.querySelectorAll(".mini-state-switcher button").forEach((btn) => {
       setState(targetState);
       closeMobileMenu();
     }
+  });
+});
+
+const compareBtn = document.getElementById("compare-btn");
+if (compareBtn) {
+  compareBtn.addEventListener("click", () => {
+    setCompareTopic(compareTopic ? null : snapshotCurrentTopicForCompare());
+  });
+}
+
+document.querySelectorAll("#overview-view [data-overview-view]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.overviewView === "arcs" ? "arcs" : "books";
+    if (mode === overviewViewMode) return;
+    overviewViewMode = mode;
+    renderTreemap(booksData, selectedTopic);
+    syncHistory({ push: true });
   });
 });
 
@@ -3122,6 +3247,200 @@ const packTreemapMobile = (items, width) => {
   return Math.ceil(y);
 };
 
+// ---- Prophecy arcs (second Overview layout, Prophecy dataset only) --------
+// The whole Bible as one strip, every verse at its true position (see
+// getVerseIndex), with an arc from each Old Testament prophecy verse to each
+// New Testament verse that fulfils it. Built from the 351 real prophecy
+// topics, never the "[All] ..." aggregates: those keep only a prophecy's
+// name, and 14 names are used by more than one prophecy.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ARC_MAX_PAIRS_PER_PROPHECY = 80;
+// "books" | "arcs"; in the URL as view=arcs. Read here for a deep-link boot;
+// popstate restores go through applyUrlNavState.
+let overviewViewMode = new URLSearchParams(window.location.search).get("view") === "arcs" ? "arcs" : "books";
+
+const isArcsCapableDataset = () => activeDatasetMode === "prophecy";
+const isArcsView = () => overviewViewMode === "arcs" && isArcsCapableDataset();
+
+const svgEl = (name, attrs = {}) => {
+  const el = document.createElementNS(SVG_NS, name);
+  Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, String(value)));
+  return el;
+};
+
+const renderProphecyArcs = (topic) => {
+  const index = getVerseIndex();
+  if (!treemapEl || !index) return;
+  treemapEl.classList.add("treemap--arcs");
+  treemapEl.style.height = isMobileLayout() ? "440px" : "";
+  const rect = treemapEl.getBoundingClientRect();
+  const W = Math.max(rect.width, 320);
+  const H = Math.max(rect.height, 260);
+  const padX = 14;
+  const stripH = 18;
+  const baseY = H - 30 - stripH;
+  const arcMaxH = baseY - 34;
+  const span = W - padX * 2;
+  const xOf = (ordinal) => padX + (ordinal / index.total) * span;
+  const round = (n) => Math.round(n * 10) / 10;
+
+  treemapEl.innerHTML = "";
+  const svg = svgEl("svg", {
+    class: "prophecy-arcs",
+    viewBox: `0 0 ${W} ${H}`,
+    role: "img",
+    "aria-label": "Arcs from Old Testament prophecies to their New Testament fulfilments"
+  });
+
+  // Amber on the Old Testament side, cyan on the New (same hues as the cells).
+  const defs = svgEl("defs");
+  const gradient = svgEl("linearGradient", {
+    id: "arc-gradient", gradientUnits: "userSpaceOnUse", x1: padX, y1: 0, x2: W - padX, y2: 0
+  });
+  [[0, "#ffbc5a"], [0.55, "#ffbc5a"], [0.85, "#50ebff"], [1, "#50ebff"]].forEach(([offset, color]) => {
+    gradient.appendChild(svgEl("stop", { offset, "stop-color": color }));
+  });
+  defs.appendChild(gradient);
+  svg.appendChild(defs);
+
+  const selectedReal = topic && !isProphecyAggregateTopic(topic) && topicsData[topic] ? topic : null;
+  svg.classList.toggle("has-active", Boolean(selectedReal));
+
+  const arcLayer = svgEl("g", { class: "prophecy-arc-layer" });
+  let activeGroup = null;
+  let activeEnds = null;
+  let arcTotal = 0;
+  Object.keys(topicsData).forEach((key) => {
+    if (isProphecyAggregateTopic(key)) return;
+    const model = buildTopicModel(topicsData[key]);
+    const ot = [];
+    const nt = [];
+    Object.entries(model.books).forEach(([bookId, bookHits]) => {
+      (NT_BOOK_IDS.has(bookId) ? nt : ot).push(...bookHits.verses);
+    });
+    if (!ot.length || !nt.length) return;
+
+    // Every prophecy verse to every fulfilment verse; a few prophecies have
+    // dozens of each, so thin those out evenly rather than draw hundreds.
+    const stride = Math.ceil((ot.length * nt.length) / ARC_MAX_PAIRS_PER_PROPHECY);
+    let d = "";
+    let pairIndex = 0;
+    let drawn = 0;
+    ot.forEach((from) => {
+      nt.forEach((to) => {
+        pairIndex += 1;
+        if ((pairIndex - 1) % stride !== 0) return;
+        const x1 = xOf(from.ordinal);
+        const x2 = xOf(to.ordinal);
+        const rx = (x2 - x1) / 2;
+        const ry = rx * (arcMaxH / (span / 2));
+        d += `M${round(x1)} ${baseY}A${round(rx)} ${round(ry)} 0 0 1 ${round(x2)} ${baseY}`;
+        drawn += 1;
+      });
+    });
+    arcTotal += drawn;
+
+    const group = svgEl("g", { class: "prophecy-arc" });
+    group.dataset.topic = key;
+    group.dataset.arcs = String(drawn);
+    group.appendChild(svgEl("path", { class: "arc-line", d }));
+    group.appendChild(svgEl("path", { class: "arc-hit", d }));
+
+    let tooltipText = null;
+    group.addEventListener("mouseenter", (e) => {
+      if (!tooltipText) {
+        const list = (hits) => hits.slice(0, 6).map((hit) => hit.ref).join("; ")
+          + (hits.length > 6 ? `; +${hits.length - 6} more` : "");
+        tooltipText = `${key}\nProphecy: ${list(ot)}\nFulfilment: ${list(nt)}\nClick to select this prophecy.`;
+      }
+      showPlainTooltip(e, tooltipText);
+    });
+    group.addEventListener("mousemove", updateTooltipPosition);
+    group.addEventListener("mouseleave", hideTooltip);
+    group.addEventListener("click", () => {
+      hideTooltip();
+      applyTopicSelection(key, { commit: true });
+    });
+
+    if (key === selectedReal) {
+      group.classList.add("is-active");
+      activeGroup = group;
+      activeEnds = { ot, nt };
+    } else {
+      arcLayer.appendChild(group);
+    }
+  });
+  // Drawn last, so the selected prophecy sits on top of the rest.
+  if (activeGroup) arcLayer.appendChild(activeGroup);
+  svg.dataset.arcTotal = String(arcTotal);
+  svg.appendChild(arcLayer);
+
+  // The strip: one segment per book, at its true share of the Bible's verses.
+  const strip = svgEl("g", { class: "arc-strip" });
+  BOOK_ORDER.forEach((bookId, i) => {
+    const bookIndex = index.books[bookId];
+    if (!bookIndex || !bookIndex.total) return;
+    const x = xOf(bookIndex.start);
+    const width = (bookIndex.total / index.total) * span;
+    const name = BOOK_NAMES[bookId] || bookId;
+    const segment = svgEl("rect", {
+      class: `arc-book ${NT_BOOK_IDS.has(bookId) ? "arc-book--nt" : "arc-book--ot"}${i % 2 ? " arc-book--alt" : ""}`,
+      x: round(x), y: baseY, width: round(Math.max(width - 0.5, 0.5)), height: stripH
+    });
+    const title = svgEl("title");
+    title.textContent = `${name}. Click to open Book view`;
+    segment.appendChild(title);
+    segment.addEventListener("click", () => goToBookView(bookId));
+    strip.appendChild(segment);
+
+    const label = name.length * 6.2 <= width ? name : (width >= 24 ? bookId : "");
+    if (label) {
+      const text = svgEl("text", { class: "arc-book-label", x: round(x + width / 2), y: baseY + stripH + 14 });
+      text.textContent = label;
+      strip.appendChild(text);
+    }
+  });
+  svg.appendChild(strip);
+
+  const otLabel = svgEl("text", { class: "arc-side-label arc-side-label--ot", x: padX, y: 18 });
+  otLabel.textContent = W < 640 ? "Old Testament" : "Old Testament prophecy";
+  const ntLabel = svgEl("text", { class: "arc-side-label arc-side-label--nt", x: W - padX, y: 18, "text-anchor": "end" });
+  ntLabel.textContent = W < 640 ? "New Testament" : "New Testament fulfilment";
+  svg.append(otLabel, ntLabel);
+
+  // The selected prophecy spelled out: a dot on the strip at each of its
+  // verses and a caption naming them, so it reads as "this one" and not
+  // just as a brighter line among 1,500.
+  if (activeEnds) {
+    const dots = svgEl("g", { class: "arc-ends" });
+    [...activeEnds.ot.map((hit) => [hit, "ot"]), ...activeEnds.nt.map((hit) => [hit, "nt"])].forEach(([hit, side]) => {
+      const dot = svgEl("circle", {
+        class: `arc-end arc-end--${side}`, cx: round(xOf(hit.ordinal)), cy: baseY, r: 4.5
+      });
+      const dotTitle = svgEl("title");
+      dotTitle.textContent = hit.ref;
+      dot.appendChild(dotTitle);
+      dots.appendChild(dot);
+    });
+    svg.appendChild(dots);
+
+    const list = (hits, max) => hits.slice(0, max).map((hit) => hit.ref).join("; ")
+      + (hits.length > max ? `; +${hits.length - max} more` : "");
+    const max = W < 640 ? 1 : 4;
+    const caption = svgEl("text", { class: "arc-caption", x: round(W / 2), y: W < 640 ? 40 : 18, "text-anchor": "middle" });
+    const from = svgEl("tspan", { class: "arc-caption--ot" });
+    from.textContent = list(activeEnds.ot, max);
+    const arrow = svgEl("tspan", { class: "arc-caption-arrow" });
+    arrow.textContent = "  →  ";
+    const to = svgEl("tspan", { class: "arc-caption--nt" });
+    to.textContent = list(activeEnds.nt, max);
+    caption.append(from, arrow, to);
+    svg.appendChild(caption);
+  }
+
+  treemapEl.appendChild(svg);
+};
+
 const renderTreemap = (books, topic = null) => {
   if (!treemapEl) return;
   setSourceLabel("Berean Standard Bible");
@@ -3133,6 +3452,24 @@ const renderTreemap = (books, topic = null) => {
   document.querySelectorAll("#book-order [data-book-order]").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.bookOrder === bookOrderMode));
   });
+
+  // Books | Arcs switch: offered only where arcs exist (Prophecy). The book
+  // order control has nothing to order in the arcs layout.
+  const arcsView = isArcsView();
+  const viewControl = document.getElementById("overview-view");
+  if (viewControl) {
+    viewControl.hidden = !isArcsCapableDataset();
+    viewControl.querySelectorAll("[data-overview-view]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String((btn.dataset.overviewView === "arcs") === arcsView));
+    });
+  }
+  const bookOrderControl = document.getElementById("book-order");
+  if (bookOrderControl) bookOrderControl.hidden = arcsView;
+  if (arcsView) {
+    renderProphecyArcs(topic);
+    return;
+  }
+  treemapEl.classList.remove("treemap--arcs");
 
   const items = buildItems(books);
   if (isMobileLayout()) {
@@ -3152,6 +3489,8 @@ const renderTreemap = (books, topic = null) => {
   const topicModel = topicData
     ? buildTopicModel(topicData, (entry) => verseMatchesSubtopic(entry.subtopics))
     : null;
+  const compareModel = compareTopic ? buildTopicModel(compareTopic) : null;
+  treemapEl.classList.toggle("is-comparing", Boolean(compareModel));
 
   treemapEl.innerHTML = "";
   const fragment = document.createDocumentFragment();
@@ -3216,57 +3555,86 @@ const renderTreemap = (books, topic = null) => {
       // distinct verses of the topic fall in that chapter. Shares .pin-lines'
       // positioning inside the card. Empty chapters still draw (faint), so
       // the card always shows the book's shape and where the gaps are.
+      // While comparing (compareTopic pinned), a cell is coloured by which
+      // of the two topics touch the chapter instead of by Testament.
       const lines = document.createElement("div");
       lines.className = "pin-lines chapter-cells";
       if (item.cellSize) lines.style.setProperty("--cell", `${item.cellSize}px`);
       if (item.cellAreaBottom) lines.style.bottom = `${item.cellAreaBottom}px`;
 
       const bookHits = topicModel ? topicModel.books[item.id] : null;
+      const bookHitsB = compareModel ? compareModel.books[item.id] : null;
       // One entry per distinct verse, for the verse modal and the count badge.
       const totalVerses = getBookVerseTotal(item.id) || verseCounts[item.id] || 1;
-      const versePositions = bookHits
-        ? bookHits.verses.map((hit) => {
-            const absoluteVerse = getAbsoluteVerseIndex(item.id, hit.chapter, hit.verse) || 1;
-            return {
-              chapter: hit.chapter,
-              verse: hit.verse,
-              absoluteVerse,
-              percentage: (absoluteVerse / totalVerses) * 100,
-              subtopics: hit.subtopics,
-              refs: [hit.ref]
-            };
-          })
-        : [];
+      const toVersePositions = (hitList) => hitList.map((hit) => {
+        const absoluteVerse = getAbsoluteVerseIndex(item.id, hit.chapter, hit.verse) || 1;
+        return {
+          chapter: hit.chapter,
+          verse: hit.verse,
+          absoluteVerse,
+          percentage: (absoluteVerse / totalVerses) * 100,
+          subtopics: hit.subtopics,
+          refs: [hit.ref]
+        };
+      });
+      const versePositions = bookHits ? toVersePositions(bookHits.verses) : [];
+      const plural = (count) => `${count} verse${count === 1 ? "" : "s"}`;
 
       for (let chapter = 1; chapter <= (item.chapterCount || 0); chapter += 1) {
         const cell = document.createElement("div");
         cell.className = "chapter-cell";
-        const hits = bookHits ? bookHits.chapters.get(chapter) : null;
-        if (hits && hits.length) {
+        const hits = (bookHits && bookHits.chapters.get(chapter)) || [];
+        const hitsB = (bookHitsB && bookHitsB.chapters.get(chapter)) || [];
+        if (hits.length || hitsB.length) {
           const count = hits.length;
           const refs = hits.map((hit) => hit.ref);
+          const refsB = hitsB.map((hit) => hit.ref);
           const subtopics = [...new Set(hits.flatMap((hit) => hit.subtopics))];
-          const label = `${item.displayName} ${chapter} · ${count} verse${count === 1 ? "" : "s"}`;
-          cell.classList.add("chapter-cell--hit", `chapter-cell--l${getChapterCellLevel(count)}`);
-          applyReferenceKindClass(
-            cell,
-            "chapter-cell",
-            getReferenceKindFromData({ subtopics, refs, bookId: item.id })
+          cell.classList.add(
+            "chapter-cell--hit",
+            `chapter-cell--l${getChapterCellLevel(Math.max(count, hitsB.length))}`
           );
+          let label;
+          if (compareModel) {
+            cell.classList.add(
+              hits.length && hitsB.length ? "chapter-cell--ab" : (hits.length ? "chapter-cell--a" : "chapter-cell--b")
+            );
+            label = `${item.displayName} ${chapter} · ${topicData ? topicData.name : "No topic"}: ${plural(count)} · ${compareTopic.name}: ${plural(hitsB.length)}`;
+          } else {
+            applyReferenceKindClass(
+              cell,
+              "chapter-cell",
+              getReferenceKindFromData({ subtopics, refs, bookId: item.id })
+            );
+            label = `${item.displayName} ${chapter} · ${plural(count)}`;
+          }
           cell.dataset.chapter = String(chapter);
           cell.dataset.count = String(count);
+          if (compareModel) cell.dataset.countB = String(hitsB.length);
           cell.setAttribute("aria-label", label);
 
           // Built on first hover: it looks up verse text for each ref.
           let tooltipText = null;
           cell.addEventListener("mouseenter", (e) => {
             if (!tooltipText) {
-              const cappedRefs = refs.slice(0, 6);
-              tooltipText = buildCounterpartTooltipText(label, cappedRefs);
-              if (refs.length > cappedRefs.length) {
-                tooltipText += `\n+${refs.length - cappedRefs.length} more`;
+              const shownHits = compareModel ? [...hits.slice(0, 3), ...hitsB.slice(0, 3)] : hits.slice(0, 6);
+              const allCount = refs.length + (compareModel ? refsB.length : 0);
+              // Verse text by this card's own book id: some datasets'
+              // abbreviations ("De 7:9") aren't in the ref-to-book lookup.
+              const textLines = shownHits.map((hit) => {
+                const verseText = getVerseText(item.id, hit.chapter, hit.verse);
+                return verseText ? `${hit.ref} — ${verseText}` : hit.ref;
+              });
+              // Blank lines = section breaks (see showPlainTooltip): heading,
+              // then the verses, then the click hint.
+              tooltipText = `${label}\n\n${textLines.join("\n")}`;
+              if (allCount > shownHits.length) {
+                tooltipText += `\n+${allCount - shownHits.length} more`;
               }
-              tooltipText += `\n${OVERVIEW_CELL_CLICK_HINT}`;
+              tooltipText += "\n";
+              // Says what the click will do: read the chapter, or (pinned
+              // topic involved) list the verses.
+              tooltipText += `\n${hitsB.length ? OVERVIEW_CELL_COMPARE_CLICK_HINT : OVERVIEW_CELL_CLICK_HINT}`;
             }
             showPlainTooltip(e, tooltipText);
             markCardPinLineHover(card);
@@ -3278,12 +3646,52 @@ const renderTreemap = (books, topic = null) => {
           });
           cell.addEventListener("click", (e) => {
             e.stopPropagation();
+            // The current topic's verses if it has any here, otherwise the
+            // pinned comparison topic's.
+            if (hits.length && hitsB.length) {
+              // Both topics touch this chapter: one list of every verse from
+              // either, each tagged with the topic(s) it belongs to.
+              const merged = new Map();
+              const add = (hit, tag) => {
+                const entry = merged.get(hit.verse) || { ...hit, subtopics: [], tags: [] };
+                entry.tags.push(tag);
+                entry.subtopics.push(...hit.subtopics);
+                merged.set(hit.verse, entry);
+              };
+              hits.forEach((hit) => add(hit, topicData.name));
+              hitsB.forEach((hit) => add(hit, compareTopic.name));
+              const list = Array.from(merged.values())
+                .sort((a, b) => a.verse - b.verse)
+                .map((entry) => ({
+                  ...entry,
+                  subtopics: [`[${entry.tags.join(" + ")}]`, ...new Set(entry.subtopics)]
+                }));
+              showVerseModal(
+                item.id,
+                item.displayName,
+                toVersePositions(list),
+                `${topicData.name} + ${compareTopic.name}`,
+                { chapterNumber: chapter, initialVerse: list[0].verse }
+              );
+              return;
+            }
+            if (hits.length) {
+              // The current topic's verses: go straight to the chapter, at
+              // the first of them, where the Chapter view highlights them
+              // all in context. (Was a popup list until Nov 2026; the count
+              // badge still opens that list for the whole book.)
+              hideTooltip();
+              openChapterInState3(item.id, chapter, hits[0].verse);
+              return;
+            }
+            // Only the pinned comparison topic is here, and the Chapter view
+            // can highlight just the current topic - so list them instead.
             showVerseModal(
               item.id,
               item.displayName,
-              versePositions.filter((vp) => vp.chapter === chapter),
-              topicData.name,
-              { chapterNumber: chapter, initialVerse: hits[0].verse }
+              toVersePositions(hitsB),
+              compareTopic.name,
+              { chapterNumber: chapter, initialVerse: hitsB[0].verse }
             );
           });
         }

@@ -2033,6 +2033,23 @@ tip.show {
   visibility: visible;
 }
 
+/* Sections of a tooltip (heading / verse text / click hint), set slightly
+   apart so the verse text stands out. The heading is brighter and the hint
+   dimmer than the verses between them. */
+tip .tip-block + .tip-block {
+  margin-top: 0.55em;
+}
+
+tip .tip-block:first-child {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+tip .tip-block:last-child:not(:first-child) {
+  color: var(--text-3);
+  font-size: 0.92em;
+}
+
 /* Larger tooltips on 4K displays */
 @media (min-width: 2560px) {
   tip {
@@ -2356,6 +2373,134 @@ tip.show {
 	border-radius: 0;
 }
 
+/* Holds the Overview header's segmented controls (Books | Arcs, and the
+   book order) as one grid item, so the header keeps its four columns. */
+.overview-controls {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	justify-self: end;
+	gap: 8px;
+}
+
+.book-order[hidden] {
+	display: none;
+}
+
+@media (max-width: 899.98px) {
+	.overview-controls {
+		justify-content: flex-start;
+		justify-self: start;
+	}
+}
+
+/* Prophecy arcs: the whole Bible as one strip of book segments, with an arc
+   from each Old Testament prophecy verse to its New Testament fulfilment. */
+/* Absolutely positioned, so the drawing can never size its own container:
+   #treemap keeps the height the layout gives it, and a ResizeObserver
+   redraw then fits the new box. */
+.prophecy-arcs {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+.prophecy-arc .arc-line {
+	fill: none;
+	stroke: url(#arc-gradient);
+	stroke-width: 1;
+	opacity: 0.3;
+	transition: opacity 0.15s ease;
+}
+
+/* Invisible wide copy of the same path: a 1px arc is too thin to hover. */
+.prophecy-arc .arc-hit {
+	fill: none;
+	stroke: transparent;
+	stroke-width: 7;
+	pointer-events: stroke;
+	cursor: pointer;
+}
+
+/* With one prophecy selected the rest fade right back, and that one gets a
+   thick glowing line plus dots and a caption (see .arc-end / .arc-caption). */
+.prophecy-arcs.has-active .arc-line {
+	opacity: 0.05;
+}
+
+.prophecy-arcs .prophecy-arc:hover .arc-line {
+	opacity: 1;
+	stroke-width: 2.2;
+}
+
+.prophecy-arcs .prophecy-arc.is-active .arc-line {
+	opacity: 1;
+	stroke-width: 3.5;
+	filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55));
+}
+
+.arc-end {
+	stroke: #0b0e14;
+	stroke-width: 1.5;
+	fill: #ffbc5a;
+}
+
+.arc-end--nt {
+	fill: #50ebff;
+}
+
+.arc-caption {
+	font-size: 13px;
+	font-weight: 600;
+	fill: var(--text-1);
+}
+
+.arc-caption--ot {
+	fill: #ffbc5a;
+}
+
+.arc-caption--nt {
+	fill: #50ebff;
+}
+
+.arc-book {
+	cursor: pointer;
+	fill: rgba(255, 188, 90, 0.42);
+}
+
+.arc-book--nt {
+	fill: rgba(80, 235, 255, 0.42);
+}
+
+.arc-book--alt {
+	fill-opacity: 0.55;
+}
+
+.arc-book:hover {
+	fill-opacity: 1;
+	stroke: #fff;
+	stroke-width: 1;
+}
+
+.arc-book-label {
+	fill: var(--text-3);
+	font-size: 10px;
+	text-anchor: middle;
+	pointer-events: none;
+}
+
+.arc-side-label {
+	font-size: 11px;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	fill: #ffbc5a;
+}
+
+.arc-side-label--nt {
+	fill: #50ebff;
+}
+
 /* One-line statement of how widely the topic is spread (books, authors,
    Testaments, years). A full-width second row of the Overview header. */
 .topic-spread {
@@ -2368,6 +2513,105 @@ tip.show {
 
 .topic-spread[hidden] {
 	display: none;
+}
+
+/* Comparing two topics: the pinned-topic button is "on", a legend chip sits
+   under the Overview header, and chapter cells are coloured by which topic
+   touches them (current, pinned, or both) instead of by Testament. */
+/* The compare button wears the two compare colours, so it stands out in
+   its row and matches the squares it produces. */
+#compare-btn {
+	border-color: rgba(255, 110, 190, 0.7);
+}
+
+#compare-btn svg {
+	width: 78%;
+	height: 78%;
+}
+
+.topic-nav-btn[aria-pressed="true"] {
+	background: rgba(255, 110, 190, 0.25);
+	border-color: rgba(255, 110, 190, 0.8);
+	color: #ffd3ea;
+}
+
+.compare-chip {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px 16px;
+	color: var(--text-2);
+	font-size: 0.85rem;
+}
+
+.compare-chip[hidden] {
+	display: none;
+}
+
+.compare-chip-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+}
+
+.compare-chip-item span:last-child {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	max-width: 32ch;
+}
+
+.compare-swatch {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	border-radius: 2px;
+}
+
+.compare-swatch--a,
+.chapter-cell--a {
+	--cell-rgb: 95 200 255;
+}
+
+.compare-swatch--b,
+.chapter-cell--b {
+	--cell-rgb: 255 110 190;
+}
+
+.compare-swatch--a,
+.compare-swatch--b {
+	background: rgb(var(--cell-rgb));
+}
+
+.compare-swatch--ab {
+	background: linear-gradient(135deg, rgb(95 200 255) 50%, rgb(255 110 190) 50%);
+}
+
+.chapter-cell--ab {
+	background: linear-gradient(135deg,
+		rgb(95 200 255 / var(--cell-alpha)) 50%,
+		rgb(255 110 190 / var(--cell-alpha)) 50%);
+	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+
+.compare-chip-clear {
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1px solid rgba(255, 110, 190, 0.6);
+	background: transparent;
+	color: var(--text-1);
+	font-size: 1rem;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.compare-chip-clear:hover {
+	background: rgba(255, 110, 190, 0.25);
 }
 
 /* Second line on a book card in Date / Author order (the date or author). */
@@ -3742,6 +3986,64 @@ body[data-state="3"] .legend-genre.active {
 		opacity: 1;
 		box-shadow: none;
 		outline: 2px solid CanvasText;
+	}
+
+	/* Prophecy arcs: the gradient stroke and tinted fills are dropped. */
+	.prophecy-arc .arc-line {
+		stroke: Highlight;
+		opacity: 0.45;
+	}
+
+	.prophecy-arcs.has-active .arc-line {
+		opacity: 0.2;
+	}
+
+	.prophecy-arcs .prophecy-arc.is-active .arc-line,
+	.prophecy-arcs .prophecy-arc:hover .arc-line {
+		stroke: LinkText;
+		opacity: 1;
+	}
+
+	.arc-book {
+		fill: Canvas;
+		stroke: CanvasText;
+		stroke-width: 1;
+	}
+
+	.arc-book--nt {
+		fill: GrayText;
+	}
+
+	.arc-book-label,
+	.arc-side-label {
+		fill: CanvasText;
+	}
+
+	/* Comparing: current topic / pinned topic / both. */
+	.chapter-cell--b,
+	.compare-swatch--b {
+		forced-color-adjust: none;
+		border-color: LinkText;
+		background: LinkText;
+	}
+
+	.compare-swatch--a {
+		forced-color-adjust: none;
+		background: Highlight;
+	}
+
+	.chapter-cell--ab,
+	.compare-swatch--ab {
+		forced-color-adjust: none;
+		background: linear-gradient(135deg, Highlight 50%, LinkText 50%);
+		box-shadow: none;
+		outline: 1px solid CanvasText;
+	}
+
+	.topic-nav-btn[aria-pressed="true"] {
+		forced-color-adjust: none;
+		background: Highlight;
+		color: HighlightText;
 	}
 
 	/* Verses carrying the current topic (Chapter view) were told apart only
