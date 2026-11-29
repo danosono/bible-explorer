@@ -79,7 +79,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/normalize.css" />
-    <link rel="stylesheet" href="css/style.css?v=32" />
+    <link rel="stylesheet" href="css/style.css?v=40" />
     <link rel="stylesheet" href="https://unpkg.com/aos@next/dist/aos.css" />
   </head>
   <body>
@@ -424,7 +424,6 @@
                 <button type="button" class="jump-button" data-book-order="canon" title="Bible order, Genesis to Revelation">Canon</button>
                 <button type="button" class="jump-button" data-book-order="date" title="Order the books by when they were written">Date</button>
                 <button type="button" class="jump-button" data-book-order="author" title="Keep each author's books together, earliest author first">Author</button>
-                <button type="button" class="jump-button" data-book-order="genre" title="Group the books by kind: Law, History, Poetry...">Genre</button>
               </div>
               </div>
               <div class="topic-spread" id="topic-spread" hidden></div>
@@ -607,6 +606,14 @@
                   Bible order
                 </button>
               </div>
+              <div class="verses-minimap" id="verses-minimap" hidden>
+                <canvas aria-label="Where this list's verses fall in the whole Bible; the verses on screen are highlighted"></canvas>
+                <div class="verses-minimap-ends">
+                  <span>Genesis</span>
+                  <span id="verses-minimap-caption"></span>
+                  <span>Revelation</span>
+                </div>
+              </div>
             </div>
             <div class="reading-container">
               <aside class="reading-sidebar reading-sidebar--left">
@@ -704,7 +711,7 @@
       </footer>
     </div>
     <script src="js/book-metadata.js?v=3"></script>
-    <script src="js/app.js?v=90"></script>
+    <script src="js/app.js?v=100"></script>
     <script src="https://unpkg.com/aos@next/dist/aos.js"></script>
     <script>
       AOS.init();

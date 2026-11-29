@@ -156,7 +156,10 @@ let versesSortMode = readStoredFlag(STORED_VERSES_SORT_KEY) === "bible" ? "bible
 // Overview book order (the #book-order control): a per-viewer preference
 // like the Verses sort, deliberately not in the URL.
 const STORED_BOOK_ORDER_KEY = "bibleExplorerBookOrder";
-const BOOK_ORDER_MODES = ["canon", "date", "author", "genre"];
+// No "genre" mode: canonical order already runs Law, History, Poetry,
+// Prophecy, Gospels, Epistles, Apocalyptic, so it re-sorted nothing (removed
+// Nov 2026; a stored "genre" falls back to "canon").
+const BOOK_ORDER_MODES = ["canon", "date", "author"];
 let bookOrderMode = BOOK_ORDER_MODES.includes(readStoredFlag(STORED_BOOK_ORDER_KEY))
   ? readStoredFlag(STORED_BOOK_ORDER_KEY)
   : "canon";
@@ -658,6 +661,7 @@ const getPinLineWidthPercent = (verseCount) => {
 // there's no card-click action to describe.
 const OVERVIEW_CELL_CLICK_HINT = "Click this chapter square to read the chapter with these verses highlighted.\nClick the book card to view verses separated into chapter cards.";
 const OVERVIEW_CELL_COMPARE_CLICK_HINT = "Click this chapter square to list these verses.";
+const BOOK_VIEW_CELL_CLICK_HINT = "Click any verse square to read the chapter from that verse.";
 const BOOK_VIEW_PIN_CLICK_HINT = "Click this line indicator to view a list of all verses in this chapter.\nClick the chapter card to view topic verses in context with all verses in this chapter.";
 
 // Number of vertical "bands" pin-lines are grouped into, so a reference's
@@ -1156,10 +1160,13 @@ const getTopicVerseRefs = (topicName) => {
           verse: parsed.verse,
           absoluteVerse: Number(entry.verse) || 0,
           subtopics: [],
-          rawRefs: entry.refs || []
+          rawRefs: entry.refs || [],
+          // In the list only because its whole chapter is cited (Nave's).
+          wholeChapter: true
         });
       }
       const merged = mergedByRef.get(key);
+      if (!entry.wholeChapter) merged.wholeChapter = false;
       (entry.subtopics || []).forEach((note) => {
         if (note && !merged.subtopics.includes(note)) merged.subtopics.push(note);
       });
@@ -2050,10 +2057,13 @@ const buildTopicModel = (topicObj, matchesEntry = null) => {
             verse: parsed.verse,
             ordinal: bookIndex.chapterStart[parsed.chapter - 1] + parsed.verse - 1,
             ref,
-            subtopics: []
+            subtopics: [],
+            // True while every citation of this verse is a whole-chapter one.
+            wholeChapter: true
           };
           byVerse.set(key, hit);
         }
+        if (!entry.wholeChapter) hit.wholeChapter = false;
         subtopics.forEach((subtopic) => {
           if (!hit.subtopics.includes(subtopic)) hit.subtopics.push(subtopic);
         });
@@ -2097,6 +2107,40 @@ const getBestChapterCellSize = (count, w, h) => {
   return CHAPTER_CELL_MIN;
 };
 
+// Verse cells (Book state): sized after the chapter cards are in the page,
+// from each card's real inner box - the Book grid's density variants change
+// the insets in CSS, so measuring beats mirroring them here. Each card gets
+// the largest size that fits it, capped at the median so roomy cards don't
+// balloon; a card too small for all its verses even at the minimum shows
+// only the topic's verses (.verse-cells--hits-only) rather than clip them.
+const BOOK_VIEW_CHAPTER_WEIGHT_EXPONENT = 0.7;
+const VERSE_CELL_GAP = 1;
+const VERSE_CELL_MIN = 2;
+const VERSE_CELL_MAX = 16;
+const sizeVerseCells = (grid) => {
+  const boxes = Array.from(grid.querySelectorAll(".verse-cells"));
+  if (!boxes.length) return;
+  const bests = boxes.map((box) => {
+    const count = Number(box.dataset.count) || 0;
+    // clientWidth rounds: the box can be a fraction of a pixel narrower, and
+    // a row that fits exactly on paper then wraps its last square.
+    const w = box.clientWidth - 1;
+    const h = box.clientHeight;
+    for (let size = VERSE_CELL_MAX; size >= VERSE_CELL_MIN; size -= 1) {
+      const cols = Math.floor((w + VERSE_CELL_GAP) / (size + VERSE_CELL_GAP));
+      if (cols < 1) continue;
+      if (Math.ceil(count / cols) * (size + VERSE_CELL_GAP) - VERSE_CELL_GAP <= h) return size;
+    }
+    return 0; // doesn't fit at any size
+  });
+  const fitting = bests.filter((size) => size > 0).sort((a, b) => a - b);
+  const cap = fitting.length ? fitting[Math.floor(fitting.length / 2)] : VERSE_CELL_MIN;
+  boxes.forEach((box, i) => {
+    box.classList.toggle("verse-cells--hits-only", bests[i] === 0);
+    box.style.setProperty("--cell", `${bests[i] === 0 ? 4 : Math.min(cap, bests[i])}px`);
+  });
+};
+
 // One cell size for (nearly) the whole view, so a cell means the same thing
 // from card to card: the largest size that all but the
 // CHAPTER_CELL_OUTLIERS tightest cards can fit, and never below the
@@ -2117,16 +2161,30 @@ const assignChapterCellSizes = (items) => {
     // Tile padding (8px a side) + card border + the .pin-lines insets.
     // A card with a second label line (Date / Author order) gives up its
     // bottom strip to it.
-    let labelStrip = item.subLabel ? 4 + 12 * item.subLabel.split("\n").length : 0;
+    // The label sits in the card's bottom inset (2px up, 12px a line), so
+    // it costs the cells 6px for one line and 18px for two.
+    let labelStrip = item.subLabel ? 12 * item.subLabel.split("\n").length - 6 : 0;
     if (labelStrip) {
       // ...unless the card is too short to hold both: then the cells win and
       // the label is left to the title bar's tooltip.
-      const cols = Math.floor((item.w - 40 + CHAPTER_CELL_GAP) / (CHAPTER_CELL_PREFERRED_MIN + CHAPTER_CELL_GAP));
+      // Judged at a 4px square: on a short screen a label is worth more
+      // than keeping this card's squares at the preferred size.
+      const tight = 4;
+      const cols = Math.floor((item.w - 40 + CHAPTER_CELL_GAP) / (tight + CHAPTER_CELL_GAP));
       const rows = cols > 0 ? Math.ceil(item.chapterCount / cols) : Infinity;
-      const needed = rows * (CHAPTER_CELL_PREFERRED_MIN + CHAPTER_CELL_GAP) - CHAPTER_CELL_GAP;
+      const needed = rows * (tight + CHAPTER_CELL_GAP) - CHAPTER_CELL_GAP;
       if (needed > item.h - 28 - top - labelStrip) {
-        labelStrip = 0;
-        item.subLabelHidden = true;
+        // A two-line label ("Unknown" / "trad. Samuel") falls back to its
+        // first line before giving up: Ruth's short card lost "Unknown"
+        // altogether on smaller screens.
+        const firstLine = item.subLabel.split("\n")[0];
+        if (firstLine !== item.subLabel && needed <= item.h - 28 - top - 6) {
+          item.subLabelShown = firstLine;
+          labelStrip = 6;
+        } else {
+          labelStrip = 0;
+          item.subLabelHidden = true;
+        }
       }
     }
     if (labelStrip) item.cellAreaBottom = 10 + labelStrip;
@@ -2160,6 +2218,7 @@ const UNKNOWN_AUTHOR = "Unknown";
 // Psalms' author string is a long list; everything else groups under the
 // first name in its string ("Moses, Joshua (?)" -> Moses).
 const BOOK_AUTHOR_KEY_OVERRIDES = { PSA: "David and others" };
+const BOOK_NO_TRADITION_HINT = new Set(["HEB"]);
 
 const bookInfoCache = {};
 const getBookInfo = (bookId) => {
@@ -2173,7 +2232,10 @@ const getBookInfo = (bookId) => {
   // card label: a second line, "trad. Samuel" (Danny's call, Nov 2026).
   const traditional = ((String(meta.author || "").match(/\(traditionally\s+([^)]+)\)/i) || [])[1] || "").trim();
   const namedAuthor = BOOK_AUTHOR_KEY_OVERRIDES[bookId] || firstAuthor || UNKNOWN_AUTHOR;
-  const isTraditional = namedAuthor === UNKNOWN_AUTHOR && Boolean(traditional);
+  // Hebrews is left plain "Unknown" on its card - no "trad. Paul" hint -
+  // although its metadata text mentions the tradition (Danny, Nov 2026).
+  const isTraditional = namedAuthor === UNKNOWN_AUTHOR && Boolean(traditional)
+    && !BOOK_NO_TRADITION_HINT.has(bookId);
   const info = {
     authorKey: namedAuthor,
     authorLabel: isTraditional ? `${UNKNOWN_AUTHOR}\ntrad. ${traditional}` : namedAuthor,
@@ -2235,7 +2297,6 @@ const updateTopicSpread = () => {
 };
 
 // ---- Book order (Overview regroup control) --------------------------------
-const GENRE_ORDER = ["law", "history", "poetry", "prophecy", "gospel", "epistle", "apocalyptic"];
 
 // Sort key per book for each order mode; ties always fall back to canonical
 // order. "author" keeps each author's books together and orders authors by
@@ -2245,10 +2306,6 @@ const getBookOrderSortKey = (mode, bookId, authorStarts) => {
   if (mode === "date") return info.start === null ? Infinity : info.start;
   if (mode === "author") {
     return info.authorKey === UNKNOWN_AUTHOR ? Infinity : authorStarts.get(info.authorKey);
-  }
-  if (mode === "genre") {
-    const index = GENRE_ORDER.indexOf(BOOK_GENRES[bookId]);
-    return index === -1 ? GENRE_ORDER.length : index;
   }
   return 0;
 };
@@ -2694,11 +2751,7 @@ if (compareBtn) {
 
 document.querySelectorAll("#overview-view [data-overview-view]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    const mode = btn.dataset.overviewView === "arcs" ? "arcs" : "books";
-    if (mode === overviewViewMode) return;
-    overviewViewMode = mode;
-    renderTreemap(booksData, selectedTopic);
-    syncHistory({ push: true });
+    setOverviewView(btn.dataset.overviewView);
   });
 });
 
@@ -3215,8 +3268,16 @@ const enforceAspectRatios = (items, width, height) => {
 // reading like text (Genesis top-left, left-to-right then down); total height
 // is an OUTPUT the page scrolls through, unlike the desktop fixed-height pack.
 // Returns the treemap pixel height.
-const packTreemapMobile = (items, width) => {
-  const cols = Math.max(2, Math.min(4, Math.floor(width / 170)));
+// Below this window width the one-screen Overview (14 columns) is too
+// crowded to be useful, so the book cards switch to the roomy packing the
+// phone layout uses and the panel scrolls instead (Danny, Nov 2026). Only
+// the cards change: the header and the rest of the desktop layout stay as
+// they are down to the real mobile breakpoint (MOBILE_LAYOUT_QUERY).
+const COMPACT_OVERVIEW_MAX_WIDTH = 1160;
+const isCompactOverview = () => !isMobileLayout() && window.innerWidth < COMPACT_OVERVIEW_MAX_WIDTH;
+
+const packTreemapMobile = (items, width, maxCols = 4) => {
+  const cols = Math.max(2, Math.min(maxCols, Math.floor(width / 170)));
   const MIN_TILE_HEIGHT = 110; // title offset + 8 pin bands stay legible
   const TARGET_AVG_HEIGHT = 128;
 
@@ -3262,6 +3323,16 @@ let overviewViewMode = new URLSearchParams(window.location.search).get("view") =
 const isArcsCapableDataset = () => activeDatasetMode === "prophecy";
 const isArcsView = () => overviewViewMode === "arcs" && isArcsCapableDataset();
 
+// The one way in and out of the arcs layout: the header switch, the
+// "Back to book cards" button drawn over the arcs, and Escape all call this.
+const setOverviewView = (mode) => {
+  const next = mode === "arcs" ? "arcs" : "books";
+  if (next === overviewViewMode) return;
+  overviewViewMode = next;
+  renderTreemap(booksData, selectedTopic);
+  syncHistory({ push: true });
+};
+
 const svgEl = (name, attrs = {}) => {
   const el = document.createElementNS(SVG_NS, name);
   Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, String(value)));
@@ -3272,6 +3343,7 @@ const renderProphecyArcs = (topic) => {
   const index = getVerseIndex();
   if (!treemapEl || !index) return;
   treemapEl.classList.add("treemap--arcs");
+  treemapEl.classList.remove("treemap--scroll");
   treemapEl.style.height = isMobileLayout() ? "440px" : "";
   const rect = treemapEl.getBoundingClientRect();
   const W = Math.max(rect.width, 320);
@@ -3427,7 +3499,7 @@ const renderProphecyArcs = (topic) => {
     const list = (hits, max) => hits.slice(0, max).map((hit) => hit.ref).join("; ")
       + (hits.length > max ? `; +${hits.length - max} more` : "");
     const max = W < 640 ? 1 : 4;
-    const caption = svgEl("text", { class: "arc-caption", x: round(W / 2), y: W < 640 ? 40 : 18, "text-anchor": "middle" });
+    const caption = svgEl("text", { class: "arc-caption", x: round(W / 2), y: W < 640 ? 62 : 58, "text-anchor": "middle" });
     const from = svgEl("tspan", { class: "arc-caption--ot" });
     from.textContent = list(activeEnds.ot, max);
     const arrow = svgEl("tspan", { class: "arc-caption-arrow" });
@@ -3439,7 +3511,24 @@ const renderProphecyArcs = (topic) => {
   }
 
   treemapEl.appendChild(svg);
+
+  // An obvious way back, inside the drawing itself: the header's Books | Arcs
+  // switch alone was easy to miss, and nothing here looks like a book card
+  // to click. Escape does the same (see the keydown listener).
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "jump-button arcs-back";
+  back.textContent = W < 640 ? "‹ Books" : "‹ Back to book cards";
+  back.title = "Back to the book cards (Esc)";
+  back.addEventListener("click", () => setOverviewView("books"));
+  treemapEl.appendChild(back);
 };
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !isArcsView() || getCurrentState() !== 1) return;
+  if (document.querySelector(".verse-modal-overlay")) return;
+  setOverviewView("books");
+});
 
 const renderTreemap = (books, topic = null) => {
   if (!treemapEl) return;
@@ -3472,9 +3561,17 @@ const renderTreemap = (books, topic = null) => {
   treemapEl.classList.remove("treemap--arcs");
 
   const items = buildItems(books);
+  const compact = isCompactOverview();
+  treemapEl.classList.toggle("treemap--scroll", compact);
   if (isMobileLayout()) {
     const totalHeight = packTreemapMobile(items, width);
     treemapEl.style.height = `${totalHeight}px`; // container grows; page scrolls
+  } else if (compact) {
+    // The panel keeps its height and scrolls: the cards are absolutely
+    // positioned, so they extend its scrollable area on their own. Width is
+    // re-read after the class is on, to leave room for the scrollbar.
+    treemapEl.style.height = "";
+    packTreemapMobile(items, Math.max(treemapEl.clientWidth, 320), 7);
   } else {
     treemapEl.style.height = ""; // clear stale mobile inline height
     const height = Math.max(rect.height, 320);
@@ -3606,7 +3703,12 @@ const renderTreemap = (books, topic = null) => {
               "chapter-cell",
               getReferenceKindFromData({ subtopics, refs, bookId: item.id })
             );
-            label = `${item.displayName} ${chapter} · ${plural(count)}`;
+            // Cited as a whole chapter (not verse by verse): drawn as a ring.
+            const wholeChapter = hits.every((hit) => hit.wholeChapter);
+            if (wholeChapter) cell.classList.add("chapter-cell--whole");
+            label = wholeChapter
+              ? `${item.displayName} ${chapter} · whole chapter cited (${plural(count)})`
+              : `${item.displayName} ${chapter} · ${plural(count)}`;
           }
           cell.dataset.chapter = String(chapter);
           cell.dataset.count = String(count);
@@ -3719,7 +3821,7 @@ const renderTreemap = (books, topic = null) => {
       if (item.subLabel && !item.subLabelHidden) {
         const subLabel = document.createElement("div");
         subLabel.className = "card-sub-label";
-        subLabel.textContent = item.subLabel;
+        subLabel.textContent = item.subLabelShown || item.subLabel;
         subLabel.title = subLabelText;
         card.appendChild(subLabel);
       }
@@ -3856,7 +3958,8 @@ const renderBookView = (bookId, topic = null) => {
         chapter: chapterNumber,
         verse: verseNumber,
         refs,
-        subtopics: Array.isArray(entry.subtopics) ? entry.subtopics : []
+        subtopics: Array.isArray(entry.subtopics) ? entry.subtopics : [],
+        wholeChapter: Boolean(entry.wholeChapter)
       });
     });
   }
@@ -3868,7 +3971,12 @@ const renderBookView = (bookId, topic = null) => {
       chapter,
       chapterNumber,
       chapterVerseTotal,
-      value: Math.max(1, chapterVerseTotal)
+      // Card height weight: verses^0.7, not the raw verse count. Raw counts
+      // gave Psalm 119 (176 verses) a whole column to itself and left the
+      // long psalms mostly empty while short ones were squeezed; the
+      // exponent keeps longer chapters visibly bigger but hands some of
+      // their space back (same idea as the Bible state's value^0.3).
+      value: Math.max(1, Math.pow(chapterVerseTotal, BOOK_VIEW_CHAPTER_WEIGHT_EXPONENT))
     };
   });
 
@@ -4021,23 +4129,33 @@ const renderBookView = (bookId, topic = null) => {
     // references entirely even though it has topic entries. Borrow height
     // from taller siblings in the same column so any chapter with entries
     // gets enough room for at least one visible pin-line.
-    const minPinLineCardHeight = PIN_LINES_VERTICAL_OVERHEAD + PIN_LINE_MIN_USABLE_HEIGHT;
+    // Since the verse squares (Nov 2026) EVERY card needs that room, not
+    // only chapters with topic entries: a short psalm in a crowded column
+    // otherwise gets a card with no squares at all. The floor is the card's
+    // fixed overhead (title bar + insets, by density) plus the rows its
+    // verses need at the smallest square size.
+    const cellOverhead = chapterDensity === "ultra" ? 42 : (chapterDensity === "high" ? 52 : 62);
+    const minCardHeightFor = (item) => {
+      const pitch = VERSE_CELL_MIN + VERSE_CELL_GAP;
+      const cols = Math.max(1, Math.floor((item.w - 24) / pitch));
+      return cellOverhead + Math.ceil((item.chapterVerseTotal || 1) / cols) * pitch;
+    };
     columns.forEach((column) => {
       if (column.length === 0) return;
       const needsBoost = column.filter((item) =>
-        entriesByChapter.has(item.chapterNumber) && item.h < minPinLineCardHeight
+        item.h < minCardHeightFor(item)
       );
       if (needsBoost.length === 0) return;
 
       needsBoost.forEach((item) => {
-        let deficit = minPinLineCardHeight - item.h;
+        let deficit = minCardHeightFor(item) - item.h;
         if (deficit <= 0) return;
         const donors = column
           .filter((other) => other !== item && !needsBoost.includes(other))
           .sort((a, b) => b.h - a.h);
         donors.forEach((donor) => {
           if (deficit <= 0) return;
-          const available = Math.max(0, donor.h - minPinLineCardHeight);
+          const available = Math.max(0, donor.h - minCardHeightFor(donor));
           const take = Math.min(available, deficit);
           donor.h -= take;
           item.h += take;
@@ -4095,100 +4213,94 @@ const renderBookView = (bookId, topic = null) => {
       openChapterInReadView();
     });
 
-    if (chapterEntries.length > 0) {
-      // Sort by verse number
-      const sortedEntries = [...chapterEntries].sort((a, b) => a.verse - b.verse);
-      
-      const versePositions = sortedEntries.map((entry) => {
-        const percentage = (entry.verse / chapterVerseTotal) * 100;
-        return {
-          chapter: entry.chapter,
-          verse: entry.verse,
-          percentage,
-          subtopics: entry.subtopics,
-          refs: entry.refs
-        };
-      });
+    // Verse cells: one square per verse of the chapter, in order - the Bible
+    // state's chapter cells, one level down. A verse the topic cites is
+    // filled (hued by Testament); the rest are faint. Replaced the pin-line
+    // bands here in Nov 2026: a band said roughly where in the chapter a
+    // reference fell, a cell says exactly which verse. Cell size is set
+    // after the cards are in the page (sizeVerseCells), from each card's
+    // real inner box.
+    lines.classList.add("chapter-cells", "verse-cells");
+    const verseIndexBook = (getVerseIndex() || { books: {} }).books[bookId];
+    const verseTotal = (verseIndexBook && verseIndexBook.chapterMax[chapterNumber - 1]) || chapterVerseTotal || 0;
+    lines.dataset.count = String(verseTotal);
 
-      // Grouped into vertical bands by position in the chapter, adaptively
-      // clustering nearby groups together when the card doesn't have room
-      // to show every distinct position as its own hoverable line (see
-      // buildPinLineGroups).
-      const bands = buildPinLineGroups(versePositions, item.h, (vp) => vp.verse);
-      bands.forEach((bandGroups) => {
-        const bandEl = document.createElement("div");
-        // See the matching comment in renderTreemap - empty bands collapse
-        // so populated ones can use the reclaimed height.
-        bandEl.className = bandGroups.length > 0 ? "pin-line-band" : "pin-line-band pin-line-band--empty";
-
-        bandGroups.forEach((group) => {
-          const verses = group.verses;
-          const verseCount = verses.length;
-          const lineEl = document.createElement("div");
-          lineEl.className = "pin-line";
-          lineEl.style.flexBasis = `${getPinLineWidthPercent(verseCount)}%`;
-
-          if (group.isCluster) {
-            // See the matching comment in renderTreemap.
-            lineEl.classList.add("pin-line-wrapped");
-          } else if (verseCount > 10) {
-            lineEl.classList.add("pin-line-wrapped");
-            lineEl.style.height = "3px";
-          }
-
-          const subtopics = [...new Set(verses.flatMap((v) => v.subtopics))];
-          const subtopicText = subtopics.join("; ");
-          const allRefs = verses.flatMap((v) => v.refs || []);
-          const referenceKind = getReferenceKindFromData({ subtopics, refs: allRefs, bookId });
-          applyReferenceKindClass(lineEl, "pin-line", referenceKind);
-
-          if (group.isCluster) {
-            const cappedRefs = allRefs.slice(0, 6);
-            let tooltipText = buildCounterpartTooltipText(`${verseCount} verses`, cappedRefs);
-            if (allRefs.length > cappedRefs.length) {
-              tooltipText += `\n+${allRefs.length - cappedRefs.length} more`;
-            }
-            lineEl.addEventListener("mouseenter", (e) => {
-              showPlainTooltip(e, tooltipText);
-              markCardPinLineHover(card);
-            });
-            lineEl.addEventListener("mousemove", updateTooltipPosition);
-            lineEl.addEventListener("mouseleave", () => {
-              hideTooltip();
-              clearCardPinLineHoverSoon(card);
-            });
-          } else {
-            const refText = buildRangeRefText(verses[0], verses[verses.length - 1], verseCount);
-            lineEl.addEventListener("mouseenter", (e) => {
-              showTooltip(e, refText, subtopicText, bookId, verses[0].verse, BOOK_VIEW_PIN_CLICK_HINT);
-              markCardPinLineHover(card);
-            });
-            lineEl.addEventListener("mouseleave", () => {
-              hideTooltip();
-              clearCardPinLineHoverSoon(card);
-            });
-          }
-
-          lineEl.style.cursor = "pointer";
-          lineEl.addEventListener("click", (e) => {
-            e.stopPropagation();
-            showVerseModal(
-              bookId,
-              bookName,
-              versePositions,
-              topicData?.name || "Chapter references",
-              {
-                chapterNumber,
-                initialVerse: verses[0].verse
-              }
-            );
-          });
-
-          bandEl.appendChild(lineEl);
+    const entryByVerse = new Map();
+    chapterEntries.forEach((entry) => {
+      const verse = Number(entry.verse);
+      const existing = entryByVerse.get(verse);
+      if (existing) {
+        existing.subtopics = [...new Set([...existing.subtopics, ...(entry.subtopics || [])])];
+        if (!entry.wholeChapter) existing.wholeChapter = false;
+      } else {
+        entryByVerse.set(verse, {
+          subtopics: [...(entry.subtopics || [])],
+          refs: entry.refs || [],
+          wholeChapter: Boolean(entry.wholeChapter)
         });
+      }
+    });
 
-        lines.appendChild(bandEl);
-      });
+    for (let verse = 1; verse <= verseTotal; verse += 1) {
+      const cell = document.createElement("div");
+      cell.className = "chapter-cell";
+      cell.dataset.verse = String(verse);
+      const entry = entryByVerse.get(verse);
+      if (entry) {
+        cell.classList.add("chapter-cell--hit", "chapter-cell--l4");
+        if (entry.wholeChapter) cell.classList.add("chapter-cell--whole");
+        applyReferenceKindClass(
+          cell,
+          "chapter-cell",
+          getReferenceKindFromData({ subtopics: entry.subtopics, refs: entry.refs, bookId })
+        );
+      }
+      lines.appendChild(cell);
+    }
+
+    // One set of listeners per card, not per verse (Psalms has 2,461).
+    // Any square opens the chapter at that verse; a filled one also previews
+    // the verse on hover.
+    lines.addEventListener("click", (e) => {
+      const cell = e.target.closest(".chapter-cell");
+      if (!cell) return;
+      e.stopPropagation();
+      hideTooltip();
+      openChapterInState3(bookId, chapterNumber, Number(cell.dataset.verse) || 1);
+    });
+    lines.addEventListener("mouseover", (e) => {
+      const cell = e.target.closest(".chapter-cell--hit");
+      if (!cell) return;
+      const verse = Number(cell.dataset.verse);
+      const entry = entryByVerse.get(verse);
+      const verseText = getVerseText(bookId, chapterNumber, verse) || "";
+      const subtopicText = entry.subtopics.join("; ");
+      const sections = [`${bookName} ${chapterNumber}:${verse}`];
+      if (verseText) sections.push(verseText);
+      if (subtopicText) sections.push(subtopicText.length > 260 ? `${subtopicText.slice(0, 260)}...` : subtopicText);
+      if (entry.wholeChapter) sections.push("Cited as part of the whole chapter, not verse by verse.");
+      sections.push(BOOK_VIEW_CELL_CLICK_HINT);
+      showPlainTooltip(e, sections.join("\n\n"));
+      markCardPinLineHover(card);
+    });
+    lines.addEventListener("mousemove", (e) => {
+      if (e.target.closest(".chapter-cell--hit")) updateTooltipPosition(e);
+    });
+    lines.addEventListener("mouseout", (e) => {
+      if (!e.target.closest(".chapter-cell--hit")) return;
+      hideTooltip();
+      clearCardPinLineHoverSoon(card);
+    });
+
+    if (chapterEntries.length > 0) {
+      const sortedEntries = [...chapterEntries].sort((a, b) => a.verse - b.verse);
+      const versePositions = sortedEntries.map((entry) => ({
+        chapter: entry.chapter,
+        verse: entry.verse,
+        percentage: (entry.verse / (chapterVerseTotal || 1)) * 100,
+        subtopics: entry.subtopics,
+        refs: entry.refs
+      }));
 
       const expandBtn = document.createElement("button");
       const verseCount = chapterEntries.length;
@@ -4218,6 +4330,7 @@ const renderBookView = (bookId, topic = null) => {
   });
 
   grid.appendChild(fragment);
+  sizeVerseCells(grid);
 };
 
 const renderReadView = (bookId, topic = null) => {
@@ -4562,8 +4675,155 @@ const renderReadView = (bookId, topic = null) => {
 // current topic across the whole Bible (canonical Genesis -> Revelation
 // order), with no pin-lines - just the verses themselves. Each row jumps to
 // the Chapter state at that exact verse when clicked.
+// ---- Verses mini-map --------------------------------------------------------
+// A strip across the top of the Verses state: the whole Bible left to right
+// (book segments at their true verse lengths, see getVerseIndex), a tick for
+// every verse in the list, and the verses currently on screen lit up - so a
+// long list always shows where in the Bible you are. In Bible order the
+// on-screen verses form one window, drawn as a band; grouped by subtopic
+// they are scattered, so only their ticks light up. Clicking the strip
+// scrolls the list to the nearest verse. One canvas: a big topic has
+// thousands of ticks and the lit set changes on every scroll frame.
+const versesMiniMap = { rows: [], contiguous: true, listEl: null, frame: 0, listening: false };
+const VERSES_MINIMAP_HEIGHT = 26;
+
+// Indexes of the first and last rows on screen (rows are in DOM order, so
+// their vertical positions only increase - binary search, no full scan).
+const getMiniMapVisibleRows = () => {
+  const { rows, listEl } = versesMiniMap;
+  if (!rows.length || !listEl) return null;
+  const listRect = listEl.getBoundingClientRect();
+  const top = Math.max(listRect.top, 0);
+  const bottom = Math.min(listRect.bottom, window.innerHeight);
+  if (bottom <= top) return null;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].el.getBoundingClientRect().bottom > top) hi = mid; else lo = mid + 1;
+  }
+  const first = lo;
+  hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (rows[mid].el.getBoundingClientRect().top < bottom) lo = mid; else hi = mid - 1;
+  }
+  return rows[first].el.getBoundingClientRect().top < bottom ? [first, lo] : null;
+};
+
+const drawVersesMiniMap = () => {
+  versesMiniMap.frame = 0;
+  const wrap = document.getElementById("verses-minimap");
+  const canvas = wrap ? wrap.querySelector("canvas") : null;
+  const index = getVerseIndex();
+  if (!canvas || !index || wrap.hidden) return;
+  const W = canvas.clientWidth;
+  const H = VERSES_MINIMAP_HEIGHT;
+  if (!W) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const xOf = (ordinal) => (ordinal / index.total) * W;
+
+  BOOK_ORDER.forEach((bookId, i) => {
+    const book = index.books[bookId];
+    if (!book || !book.total) return;
+    const rgb = NT_BOOK_IDS.has(bookId) ? "80, 235, 255" : "255, 188, 90";
+    ctx.fillStyle = `rgba(${rgb}, ${i % 2 ? 0.16 : 0.27})`;
+    ctx.fillRect(xOf(book.start), 0, Math.max((book.total / index.total) * W - 0.5, 0.5), H);
+  });
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+  versesMiniMap.rows.forEach((row) => ctx.fillRect(Math.round(xOf(row.ordinal)), 7, 1, H - 14));
+
+  const captionEl = document.getElementById("verses-minimap-caption");
+  const range = getMiniMapVisibleRows();
+  if (!range) {
+    if (captionEl) captionEl.textContent = "";
+    return;
+  }
+  const [first, last] = range;
+  if (versesMiniMap.contiguous) {
+    const x1 = xOf(versesMiniMap.rows[first].ordinal);
+    const x2 = xOf(versesMiniMap.rows[last].ordinal);
+    // A soft wash plus a line underneath: the stretch of the Bible that the
+    // verses on screen span. (It was a white outline, which read as a
+    // selection box around a group of books.)
+    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.fillRect(x1 - 2, 0, Math.max(x2 - x1, 0) + 4, H);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.fillRect(x1 - 2, H - 2, Math.max(x2 - x1, 0) + 4, 2);
+  }
+  ctx.fillStyle = "#ffffff";
+  for (let i = first; i <= last; i += 1) {
+    ctx.fillRect(Math.round(xOf(versesMiniMap.rows[i].ordinal)) - 0.5, 0, 2, H);
+  }
+  if (captionEl) {
+    const from = versesMiniMap.rows[first].ref;
+    const to = versesMiniMap.rows[last].ref;
+    captionEl.textContent = versesMiniMap.contiguous
+      ? (first === last ? `On screen: ${from}` : `On screen (underlined): ${from} to ${to}`)
+      : `On screen: ${last - first + 1} verses, lit on the strip`;
+  }
+};
+
+const scheduleVersesMiniMapDraw = () => {
+  if (versesMiniMap.frame || getCurrentState() !== 4) return;
+  versesMiniMap.frame = requestAnimationFrame(drawVersesMiniMap);
+};
+
+// Called at the end of renderVersesView with the rows it just built.
+const setupVersesMiniMap = (listEl, rows, contiguous) => {
+  const wrap = document.getElementById("verses-minimap");
+  if (!wrap) return;
+  versesMiniMap.rows = rows;
+  versesMiniMap.contiguous = contiguous;
+  versesMiniMap.listEl = listEl;
+  wrap.hidden = rows.length === 0;
+  if (!versesMiniMap.listening) {
+    versesMiniMap.listening = true;
+    listEl.addEventListener("scroll", scheduleVersesMiniMapDraw, { passive: true });
+    window.addEventListener("scroll", scheduleVersesMiniMapDraw, { passive: true });
+    window.addEventListener("resize", scheduleVersesMiniMapDraw);
+    const canvas = wrap.querySelector("canvas");
+    const ordinalAt = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const index = getVerseIndex();
+      return index ? ((e.clientX - rect.left) / rect.width) * index.total : 0;
+    };
+    canvas.addEventListener("click", (e) => {
+      const target = ordinalAt(e);
+      let best = null;
+      versesMiniMap.rows.forEach((row) => {
+        if (!best || Math.abs(row.ordinal - target) < Math.abs(best.ordinal - target)) best = row;
+      });
+      if (best) best.el.scrollIntoView({ block: "center" });
+    });
+    canvas.addEventListener("mousemove", (e) => {
+      const index = getVerseIndex();
+      if (!index) return;
+      const target = ordinalAt(e);
+      const bookId = BOOK_ORDER.find((id) => {
+        const book = index.books[id];
+        return book && target >= book.start && target < book.start + book.total;
+      });
+      canvas.title = bookId ? `${BOOK_NAMES[bookId] || bookId}. Click to scroll to the nearest verse` : "";
+    });
+  }
+  scheduleVersesMiniMapDraw();
+};
+
 const renderVersesView = (topic = null) => {
   const listEl = document.getElementById("verses-list");
+  // Hidden until this render has rows for it (setupVersesMiniMap below);
+  // the early returns for "no topic" leave it hidden.
+  const miniMapWrap = document.getElementById("verses-minimap");
+  if (miniMapWrap) miniMapWrap.hidden = true;
   const topicEl = document.getElementById("verses-current-topic");
   const countEl = document.getElementById("verses-total-count");
   const metaEl = document.getElementById("verses-meta");
@@ -4626,6 +4886,10 @@ const renderVersesView = (topic = null) => {
     fragment.appendChild(heading);
   };
 
+  // Every row with its whole-Bible position, for the mini-map strip.
+  const miniMapRows = [];
+  const miniMapIndex = getVerseIndex();
+
   // hiddenNotes: raw subtopic strings already stated by the group heading
   // above this row, so the row's own note doesn't repeat them.
   const appendVerse = (v, hiddenNotes = null) => {
@@ -4635,6 +4899,14 @@ const renderVersesView = (topic = null) => {
     const item = document.createElement("div");
     item.className = "verses-list-item";
     item.tabIndex = 0;
+    const miniMapBook = miniMapIndex ? miniMapIndex.books[v.bookId] : null;
+    if (miniMapBook && miniMapBook.chapterStart[v.chapter - 1] !== undefined) {
+      miniMapRows.push({
+        el: item,
+        ordinal: miniMapBook.chapterStart[v.chapter - 1] + v.verse - 1,
+        ref: `${BOOK_NAMES[v.bookId] || v.bookId} ${v.chapter}:${v.verse}`
+      });
+    }
     item.setAttribute("role", "button");
     const kind = getReferenceKindFromData({ subtopics: v.subtopics, refs: v.rawRefs, bookId: v.bookId });
     applyReferenceKindClass(item, "verses-list-item", kind);
@@ -4668,6 +4940,15 @@ const renderVersesView = (topic = null) => {
     fragment.appendChild(item);
   };
 
+  // Every verse gets its own row, including the verses of a chapter the
+  // source cites as a whole ("Psalm 50"): the Verses state is where a topic's
+  // verses are read through, so nothing is folded away. (Whole-chapter runs
+  // were briefly collapsed into one row each in Nov 2026; Danny preferred
+  // the full list.)
+  const appendVerses = (list, hiddenNotes = null) => {
+    list.forEach((v) => appendVerse(v, hiddenNotes));
+  };
+
   if (useGroups) {
     // Groups in the subtopic dropdown's own order (most verses first), so
     // the list and the dropdown read as one index. flatVerses is already in
@@ -4699,24 +4980,27 @@ const renderVersesView = (topic = null) => {
         ? option.label.slice(redundantPrefix.length)
         : option.label;
       appendHeading(label, verses.length);
-      verses.forEach((v) => appendVerse(v, option.rawKeys));
+      appendVerses(verses, option.rawKeys);
     });
     if (ungrouped.length > 0) {
       appendHeading("Other verses", ungrouped.length);
-      ungrouped.forEach((v) => appendVerse(v));
+      appendVerses(ungrouped);
     }
   } else {
-    let currentBookId = null;
-    flatVerses.forEach((v) => {
-      if (v.bookId !== currentBookId) {
-        currentBookId = v.bookId;
-        appendHeading(BOOK_NAMES[currentBookId] || currentBookId);
-      }
-      appendVerse(v);
-    });
+    // One book at a time, so a whole-chapter run can't span two books.
+    let start = 0;
+    while (start < flatVerses.length) {
+      const currentBookId = flatVerses[start].bookId;
+      let end = start + 1;
+      while (end < flatVerses.length && flatVerses[end].bookId === currentBookId) end += 1;
+      appendHeading(BOOK_NAMES[currentBookId] || currentBookId);
+      appendVerses(flatVerses.slice(start, end));
+      start = end;
+    }
   }
 
   listEl.appendChild(fragment);
+  setupVersesMiniMap(listEl, miniMapRows, !useGroups);
 
   const bookCount = orderedBookIds.length;
   if (totalCount > 0) {
@@ -4986,6 +5270,18 @@ const boot = async () => {
     
     // Listen for topic selection changes
     topicInput.addEventListener("change", (e) => {
+      // `change` fires when the field loses focus after typing - i.e. on the
+      // mousedown of whatever the user clicks next. If the topic it names is
+      // already the selected one (picked from the list, or Enter), there is
+      // nothing to apply, and re-rendering here would replace the element
+      // under the cursor between mousedown and mouseup, so that click never
+      // happened: the first click on a chapter square after choosing a topic
+      // did nothing.
+      const resolvedOnChange = resolveTopicKey(e.target.value);
+      if (resolvedOnChange && resolvedOnChange === selectedTopic) {
+        closeMobileMenu();
+        return;
+      }
       applyTopicSelection(e.target.value, { commit: true });
       closeMobileMenu();
     });

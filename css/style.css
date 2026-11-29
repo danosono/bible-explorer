@@ -435,11 +435,12 @@ body::before {
 }
 
 /* Bigger tap targets for the dice button + all 4 arrows everywhere below the
-   HD range (1101px floor) - both the 900-1100px band and the fully-reflowed
+   HD range (1160px floor, the same width at which the Overview switches to
+   its scrolling cards) - both the 900-1160px band and the fully-reflowed
    mobile layout below 900px, since vertical space is cheap there (the page
    already scrolls) and these are otherwise the smallest circular buttons in
    the header at those widths. */
-@media (max-width: 1100.98px) {
+@media (max-width: 1159.98px) {
 	.topic-random-btn,
 	.topic-nav-btn {
 		width: 34px;
@@ -913,6 +914,13 @@ body[data-state="4"] .state--read {
 	overflow: hidden;
 }
 
+/* Overview on a narrow desktop window (isCompactOverview): fewer, roomier
+   cards, and this panel scrolls. */
+.treemap.treemap--scroll {
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
 .treemap-item {
 	position: absolute;
 	padding: 8px;
@@ -1260,12 +1268,56 @@ body[data-state="4"] .state--read {
 	border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
+/* Verse cells (Book state chapter cards): the same squares, one per verse.
+   Often only 2-4px, so an empty one is a faint fill, not an outline, and
+   the gap is 1px. The #book-grid selectors outrank its density variants. */
+.state--book #book-grid .pin-lines.verse-cells,
+.state--book #book-grid[data-density] .pin-lines.verse-cells {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-content: flex-start;
+	gap: 1px;
+}
+
+.verse-cells .chapter-cell {
+	border: 0;
+	border-radius: 1px;
+	background: rgba(255, 255, 255, 0.09);
+	cursor: pointer;
+}
+
+/* Card too small for every verse: show only the topic's verses. */
+.verse-cells--hits-only .chapter-cell:not(.chapter-cell--hit) {
+	display: none;
+}
+
+.verse-cells .chapter-cell:hover {
+	background: rgba(255, 255, 255, 0.4);
+}
+
+.verse-cells .chapter-cell--hit {
+	background: rgb(var(--cell-rgb) / var(--cell-alpha));
+}
+
+.verse-cells .chapter-cell--hit.chapter-cell--whole {
+	--cell-alpha: 0.42;
+	border: 0;
+}
+
 .chapter-cell--hit {
 	--cell-rgb: 157 227 212;
 	--cell-alpha: 1;
 	border-color: transparent;
 	background: rgb(var(--cell-rgb) / var(--cell-alpha));
 	cursor: pointer;
+}
+
+/* A chapter the source cites as a whole ("Psalm 50"), not verse by verse:
+   a ring in the Bible state, a paler square in the Book state, so chapters
+   that are merely pointed at don't outshine ones cited verse by verse. */
+.chapter-cell--hit.chapter-cell--whole {
+	--cell-alpha: 0.3;
+	border: 2px solid rgb(var(--cell-rgb));
 }
 
 .chapter-cell--l1 { --cell-alpha: 0.38; }
@@ -2406,6 +2458,16 @@ tip .tip-block:last-child:not(:first-child) {
 	height: 100%;
 }
 
+/* "Back to book cards", centred at the top of the arcs drawing. */
+.arcs-back {
+	position: absolute;
+	top: 8px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 2;
+	background: rgba(95, 200, 255, 0.16);
+}
+
 .prophecy-arc .arc-line {
 	fill: none;
 	stroke: url(#arc-gradient);
@@ -2620,7 +2682,7 @@ tip .tip-block:last-child:not(:first-child) {
 	left: 10px;
 	/* Clears the count badge in the card's bottom-right corner. */
 	right: 26px;
-	bottom: 8px;
+	bottom: 2px;
 	overflow: hidden;
 	/* pre, not nowrap: an anonymous book's label is two lines ("Unknown" /
 	   "trad. Samuel"), split by a newline in the text. */
@@ -2628,8 +2690,43 @@ tip .tip-block:last-child:not(:first-child) {
 	text-overflow: ellipsis;
 	color: var(--text-3);
 	font-size: 0.68rem;
-	line-height: 1.2;
+	/* Fixed, because assignChapterCellSizes budgets 12px a line for it. */
+	line-height: 12px;
 	pointer-events: none;
+}
+
+/* Verses mini-map: the whole Bible as a strip under the Verses header, with
+   the list's verses ticked and the ones on screen lit (drawVersesMiniMap). */
+.verses-minimap {
+	grid-column: 1 / -1;
+	display: grid;
+	gap: 4px;
+}
+
+.verses-minimap[hidden] {
+	display: none;
+}
+
+.verses-minimap canvas {
+	display: block;
+	width: 100%;
+	height: 26px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.verses-minimap-ends {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	color: var(--text-3);
+	font-size: 0.72rem;
+	letter-spacing: 0.04em;
+}
+
+.verses-minimap-ends span:nth-child(2) {
+	color: var(--text-2);
+	text-align: center;
 }
 
 /* Bible view's "Read all N verses" button. */
@@ -3249,7 +3346,7 @@ body[data-state="3"] .legend-genre.active {
 	border-color: currentColor;
 }
 
-@media (max-width: 1920px) and (min-width: 1101px) {
+@media (max-width: 1920px) and (min-width: 1160px) {
 	.header-links {
 		font-size: 0.8rem;
 		gap: 3px 12px;

@@ -35,10 +35,32 @@ const SPLIT_NUMBERED_SENSE_TERMS = new Set(["JOHN", "JAMES", "MARY", "SIMON", "P
 // fragment, e.g. "Ex 6:23,25; 1Ch 6:3" -> ["Ex 6:23,25", "1Ch 6:3"], or just
 // "23:13" continuing the same book), reconstructs fully-qualified
 // "Book Chapter:Verse" strings.
+// Highest verse number per chapter of the BSB text, for telling a bare
+// number's meaning apart below. Loaded once, lazily.
+let chapterMaxCache = null;
+const getChapterMaxVerse = (bookLabel, chapter) => {
+  if (!chapterMaxCache) {
+    chapterMaxCache = {};
+    const bible = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "data", "bible.json"), "utf8"));
+    bible.books.forEach((book) => {
+      chapterMaxCache[book.id] = book.chapters.map((ch) =>
+        ch.verses.reduce((max, v) => Math.max(max, Number(v.n ?? v.number) || 0), 0));
+    });
+  }
+  const maxes = chapterMaxCache[BOOK_IDS[bookLabel]];
+  return maxes ? (maxes[Number(chapter) - 1] || 0) : 0;
+};
+
+// Highest verse number named in a verse list such as "13-18,21".
+const maxVerseIn = (verseText) => Math.max(...String(verseText).match(/\d+/g).map(Number));
+
 const normalizeReferenceSequence = (refs) => {
   const normalized = [];
   let lastBook = null;
   let lastChapter = null;
+  // Highest verse cited so far in lastChapter; null right after a
+  // whole-chapter citation ("Ps 50").
+  let lastVerse = null;
 
   refs.forEach((raw) => {
     // Line-wrapped comma lists (e.g. a long Psalm 119 verse list split
@@ -55,6 +77,7 @@ const normalizeReferenceSequence = (refs) => {
       const verse = fullMatch[3];
       lastBook = book;
       lastChapter = chapter;
+      lastVerse = verse ? maxVerseIn(verse) : null;
       normalized.push(verse ? `${book} ${chapter}:${verse}` : `${book} ${chapter}`);
       return;
     }
@@ -62,15 +85,34 @@ const normalizeReferenceSequence = (refs) => {
     const chapterVerseMatch = text.match(/^(\d+):(\d[\d\-,]*)$/);
     if (chapterVerseMatch && lastBook) {
       lastChapter = chapterVerseMatch[1];
+      lastVerse = maxVerseIn(chapterVerseMatch[2]);
       normalized.push(`${lastBook} ${chapterVerseMatch[1]}:${chapterVerseMatch[2]}`);
       return;
     }
 
     const verseOnlyMatch = text.match(/^(\d[\d\-,]*)$/);
     if (verseOnlyMatch && lastBook) {
-      if (lastChapter) {
+      // A bare number after a semicolon. In Nave's it usually names a whole
+      // CHAPTER ("Ps 50; 73; 74", "2Ki 18:13-37; 19", "Ec 1:13-18; 3; 4:1"),
+      // but occasionally a further verse ("1Ch 7:16; 17"). This used to
+      // always read it as a verse of the previous chapter, which invented
+      // verses: "Ps 50:73" (no such verse) and, worse, real-but-wrong ones
+      // like "2Ki 18:19". It is read as a verse only when that is the one
+      // reading that fits: verses were being cited, the number is higher
+      // than the last one, and the chapter has that many verses. Otherwise
+      // it is a chapter (parse-topics.js leaves whole-chapter citations out
+      // of the dataset, as it always has for "Ps 50" itself).
+      const first = Number(verseOnlyMatch[1].match(/\d+/)[0]);
+      const fitsAsVerse = lastChapter && lastVerse !== null && first > lastVerse
+        && maxVerseIn(verseOnlyMatch[1]) <= getChapterMaxVerse(lastBook, lastChapter);
+      if (fitsAsVerse) {
+        lastVerse = maxVerseIn(verseOnlyMatch[1]);
         normalized.push(`${lastBook} ${lastChapter}:${verseOnlyMatch[1]}`);
       } else {
+        if (lastChapter) {
+          lastChapter = String(maxVerseIn(verseOnlyMatch[1]));
+          lastVerse = null;
+        }
         normalized.push(`${lastBook} ${verseOnlyMatch[1]}`);
       }
       return;

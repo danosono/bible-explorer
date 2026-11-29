@@ -9,6 +9,7 @@ const unknownBookCounts = new Map();
 // errors or other versifications, e.g. "1Sa 21:27"). Left out of the dataset
 // and listed in data/topics-parse-report.json.
 const missingVerseRefs = [];
+let wholeChapterCitations = 0;
 
 // Nave's (at least this digitized source) cites these one-chapter books by
 // chapter number alone - e.g. "Jude 1", "Phm 1" - instead of "Jude 1:1". The
@@ -59,7 +60,18 @@ function parseVerseReference(ref) {
   }
 
   if (chapter === null) {
-    if (!SINGLE_CHAPTER_BOOK_IDS.has(bookId)) return null;
+    if (!SINGLE_CHAPTER_BOOK_IDS.has(bookId)) {
+      // A whole-chapter citation ("Ps 50", "Ps 73-83", "Ru 1,2"): the bare
+      // numbers are chapters. These used to be thrown away (return null) -
+      // 2,001 citations, including everything some topics have (NAOMI is
+      // only "Ru 1; 2; 3; 4"). The caller expands each chapter to its verses.
+      const chapters = [];
+      for (const part of verseStr.split(',').map(p => p.trim()).filter(Boolean)) {
+        const [start, end] = part.split(/–|-/).map(v => parseInt(v.trim()));
+        for (let c = start; c <= (Number.isFinite(end) ? end : start); c++) chapters.push(c);
+      }
+      return { bookId, bookLabel, chapters: Array.from(new Set(chapters)) };
+    }
     chapter = 1;
   }
 
@@ -161,6 +173,38 @@ async function parseTopics() {
       }
 
       const bookMap = topicData.references[parsed.bookId];
+
+      if (parsed.chapters) {
+        // Whole chapters: one entry per verse the BSB text has in each, the
+        // same shape as any other citation, so every view shows them with no
+        // special case. `direct` stays false unless the verse is also cited
+        // on its own, and such entries are written with wholeChapter: true.
+        for (const chapterNumber of parsed.chapters) {
+          const chapterData = bibleData[parsed.bookId]?.chapters?.[chapterNumber - 1];
+          if (!chapterData || !Array.isArray(chapterData.verses)) {
+            missingVerseRefs.push({ topic: topicName, ref: `${parsed.bookLabel} ${chapterNumber}` });
+            continue;
+          }
+          wholeChapterCitations += 1;
+          for (const verseEntry of chapterData.verses) {
+            const verse = Number(verseEntry.n ?? verseEntry.number);
+            const key = `${chapterNumber}:${verse}`;
+            const existing = bookMap.get(key) || {
+              verse: getAbsoluteVerseIndex(bibleData, parsed.bookId, chapterNumber, verse),
+              chapter: chapterNumber,
+              verseNumber: verse,
+              direct: false,
+              subtopics: new Set(),
+              refs: new Set()
+            };
+            if (!existing.refs.size) existing.refs.add(`${parsed.bookLabel} ${chapterNumber}:${verse}`);
+            existing.subtopics.add(label);
+            bookMap.set(key, existing);
+          }
+        }
+        continue;
+      }
+
       for (const verse of parsed.verses) {
         const refText = `${parsed.bookLabel} ${parsed.chapter}:${verse}`;
         if (!(verse >= 1) || verse > getChapterMaxVerse(bibleData, parsed.bookId, parsed.chapter)) {
@@ -178,9 +222,15 @@ async function parseTopics() {
           verse: getAbsoluteVerseIndex(bibleData, parsed.bookId, parsed.chapter, verse),
           chapter: parsed.chapter,
           verseNumber: verse,
+          direct: true,
           subtopics: new Set(),
           refs: new Set()
         };
+        // Also covered by a whole-chapter citation: the direct citation wins.
+        if (!existing.direct) {
+          existing.direct = true;
+          existing.refs.clear();
+        }
         existing.refs.add(refText);
         existing.subtopics.add(label);
         bookMap.set(key, existing);
@@ -196,7 +246,8 @@ async function parseTopics() {
         .map((entry) => ({
           verse: entry.verse,
           subtopics: Array.from(entry.subtopics),
-          refs: Array.from(entry.refs)
+          refs: Array.from(entry.refs),
+          ...(entry.direct ? {} : { wholeChapter: true })
         }));
       // A topic whose only citations in a book were all missing verses.
       if (!verseList.length) {
@@ -225,12 +276,13 @@ async function main() {
     
     const totalEntries = Object.values(topics)
       .reduce((sum, data) => sum + Object.values(data.references).flat().length, 0);
-    console.log(`${totalEntries.toLocaleString()} verse entries`);
+    console.log(`${totalEntries.toLocaleString()} verse entries (${wholeChapterCitations.toLocaleString()} whole-chapter citations expanded)`);
 
     const reportPath = path.join(__dirname, '..', 'data', 'topics-parse-report.json');
     await fs.writeFile(reportPath, JSON.stringify({
       topics: Object.keys(topics).length,
       entries: totalEntries,
+      wholeChapterCitations,
       missingVerseRefs
     }, null, 2));
     console.log(`${missingVerseRefs.length} citation(s) to verses not in the BSB text left out - see ${reportPath}`);
