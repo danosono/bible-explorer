@@ -512,7 +512,12 @@ const getReferenceKindFromData = ({ subtopics = [], refs = [], bookId = null } =
     candidateKinds.push(NT_BOOK_IDS.has(bookId) ? "nt" : "ot");
   }
 
-  const refValues = Array.isArray(refs) ? refs : [];
+  // The refs are consulted only when the caller doesn't know the book. An
+  // entry's refs are always in its own book, so with a bookId they add
+  // nothing - and guessing the book back out of a ref string can be wrong:
+  // Nave's writes Judges as "Jud", which the lookup reads as Jude, and that
+  // coloured Judges' squares half Old Testament, half New.
+  const refValues = !bookId && Array.isArray(refs) ? refs : [];
   refValues.forEach((ref) => {
     const refBookId = getBookIdFromRef(ref);
     if (!refBookId) return;
@@ -660,7 +665,6 @@ const getPinLineWidthPercent = (verseCount) => {
 // already open (e.g. hovering a verse-line/list-item inside it), where
 // there's no card-click action to describe.
 const OVERVIEW_CELL_CLICK_HINT = "Click this chapter square to read the chapter with these verses highlighted.\nClick the book card to view verses separated into chapter cards.";
-const OVERVIEW_CELL_COMPARE_CLICK_HINT = "Click this chapter square to list these verses.";
 const BOOK_VIEW_CELL_CLICK_HINT = "Click any verse square to read the chapter from that verse.";
 const BOOK_VIEW_PIN_CLICK_HINT = "Click this line indicator to view a list of all verses in this chapter.\nClick the chapter card to view topic verses in context with all verses in this chapter.";
 
@@ -2328,12 +2332,26 @@ const snapshotCurrentTopicForCompare = () => {
     if (kept.length) references[bookId] = kept;
   });
   const subtopic = selectedSubtopic && subtopicFilterInfo.enabled ? `: ${selectedSubtopic}` : "";
-  return { name: `${topicObj.name || selectedTopic}${subtopic}`, references };
+  return {
+    name: `${topicObj.name || selectedTopic}${subtopic}`,
+    datasetLabel: (DATASET_CONFIG[activeDatasetMode] || {}).label || "",
+    references,
+    sourceKey: getCompareSourceKey()
+  };
 };
+
+// Identifies what is on screen (dataset + topic + subtopic). Right after
+// pinning, the current topic IS the pinned one; comparing a topic with
+// itself would paint every square "both", so the comparison only starts
+// once something else is chosen (isComparePending).
+const getCompareSourceKey = () =>
+  `${activeDatasetMode}::${selectedTopic || ""}::${selectedSubtopic && subtopicFilterInfo.enabled ? selectedSubtopic : ""}`;
+const isComparePending = () => Boolean(compareTopic) && compareTopic.sourceKey === getCompareSourceKey();
 
 // The chip under the Overview header doubles as the colour legend: current
 // topic, pinned topic, and how often the two meet.
 const updateCompareUI = () => {
+  updateCompareNotes();
   const btn = document.getElementById("compare-btn");
   if (btn) {
     btn.disabled = !compareTopic && !selectedTopic;
@@ -2348,6 +2366,42 @@ const updateCompareUI = () => {
   chip.hidden = !compareTopic;
   chip.textContent = "";
   if (!compareTopic) return;
+
+  const addClearButton = () => {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "compare-chip-clear";
+    // A worded button, not a bare x: the pin outlives topic changes and
+    // browser Back/Forward (those only change the current topic), so how to
+    // leave compare mode has to be obvious wherever you end up.
+    clear.textContent = "× Stop comparing";
+    clear.title = "Turn compare mode off";
+    clear.setAttribute("aria-label", "Stop comparing");
+    clear.addEventListener("click", () => setCompareTopic(null));
+    chip.appendChild(clear);
+  };
+
+  // Says compare mode is on, in words, before the legend or the prompt.
+  const status = document.createElement("span");
+  status.className = "compare-chip-status";
+  status.textContent = "Compare is on";
+  chip.appendChild(status);
+
+  if (isComparePending()) {
+    // Pinned, nothing to compare it with yet: say what to do next instead of
+    // showing a legend for a comparison that hasn't started.
+    const item = document.createElement("span");
+    item.className = "compare-chip-item";
+    const swatch = document.createElement("span");
+    swatch.className = "compare-swatch compare-swatch--b";
+    const label = document.createElement("span");
+    label.className = "compare-chip-prompt";
+    label.textContent = `${compareTopic.name} is pinned. Now choose another topic to compare it with.`;
+    item.append(swatch, label);
+    chip.appendChild(item);
+    addClearButton();
+    return;
+  }
 
   const topicObj = selectedTopic ? topicsData[selectedTopic] : null;
   const modelA = buildTopicModel(topicObj, (entry) => verseMatchesSubtopic(entry.subtopics));
@@ -2378,20 +2432,101 @@ const updateCompareUI = () => {
   const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
   addItem("compare-swatch--ab", `Both: ${plural(sharedBooks, "book")}, ${plural(sharedChapters, "chapter")}`);
 
-  const clear = document.createElement("button");
-  clear.type = "button";
-  clear.className = "compare-chip-clear";
-  clear.textContent = "×";
-  clear.title = "Stop comparing";
-  clear.setAttribute("aria-label", "Stop comparing");
-  clear.addEventListener("click", () => setCompareTopic(null));
-  chip.appendChild(clear);
+  addClearButton();
+};
+
+// The pinned topic's model while a comparison is actually running (a topic
+// other than the pinned one is on screen), else null. Cached per pin: the
+// Book and Chapter states ask for it once per chapter card / render.
+const compareModelCache = { topic: null, model: null };
+const getActiveCompareModel = () => {
+  if (!compareTopic || isComparePending()) return null;
+  if (compareModelCache.topic !== compareTopic) {
+    compareModelCache.topic = compareTopic;
+    compareModelCache.model = buildTopicModel(compareTopic);
+  }
+  return compareModelCache.model;
+};
+
+// The Book, Chapter and Verses headers each carry a second line saying what
+// the comparison is doing in that state (the Overview has the fuller legend,
+// #compare-chip). Book/Chapter: the colour key, with the pinned topic's
+// dataset since it may differ from the current one. Verses: that the list
+// shows the current topic only, because the pinned one is not listed there.
+const updateCompareNotes = () => {
+  const topicObj = selectedTopic ? topicsData[selectedTopic] : null;
+  const currentName = topicObj ? (topicObj.name || selectedTopic) : "the current topic";
+  const pinnedName = compareTopic
+    ? (compareTopic.datasetLabel ? `${compareTopic.datasetLabel} • ${compareTopic.name}` : compareTopic.name)
+    : "";
+  [["book-compare-note", "squares"], ["read-compare-note", "verses"], ["verses-compare-note", "list"]].forEach(([id, kind]) => {
+    const note = document.getElementById(id);
+    if (!note) return;
+    note.hidden = !compareTopic;
+    note.textContent = "";
+    if (!compareTopic) return;
+
+    const add = (className, text, swatchClass = "") => {
+      const item = document.createElement("span");
+      item.className = className;
+      if (swatchClass) {
+        const swatch = document.createElement("span");
+        swatch.className = `compare-swatch ${swatchClass}`;
+        item.appendChild(swatch);
+      }
+      const label = document.createElement("span");
+      label.textContent = text;
+      item.appendChild(label);
+      note.appendChild(item);
+    };
+    add("compare-chip-status", "Compare is on");
+    if (isComparePending()) {
+      add("compare-chip-item compare-note-text", `${compareTopic.name} is pinned. Choose another topic to compare it with.`, "compare-swatch--b");
+    } else if (kind === "list") {
+      // A three-way switch for what the list holds; each choice wears the
+      // colour its rows get.
+      add("compare-chip-item", "List shows:");
+      [["current", currentName, "compare-swatch--a"], ["pinned", pinnedName, "compare-swatch--b"], ["both", "Both", "compare-swatch--ab"]]
+        .forEach(([mode, text, swatchClass]) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "jump-button compare-show-btn";
+          btn.setAttribute("aria-pressed", String(versesCompareShow === mode));
+          const swatch = document.createElement("span");
+          swatch.className = `compare-swatch ${swatchClass}`;
+          const label = document.createElement("span");
+          label.textContent = text;
+          btn.append(swatch, label);
+          btn.addEventListener("click", () => {
+            if (versesCompareShow === mode) return;
+            versesCompareShow = mode;
+            renderVersesView(selectedTopic);
+            updateCompareNotes();
+            const listEl = document.getElementById("verses-list");
+            if (listEl) listEl.scrollTop = 0;
+          });
+          note.appendChild(btn);
+        });
+    } else {
+      add("compare-chip-item", currentName, "compare-swatch--a");
+      add("compare-chip-item compare-note-text", `compared with ${pinnedName}`, "compare-swatch--b");
+      add("compare-chip-item", "in both", "compare-swatch--ab");
+    }
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "compare-chip-clear";
+    clear.textContent = "× Stop comparing";
+    clear.title = "Turn compare mode off";
+    clear.addEventListener("click", () => setCompareTopic(null));
+    note.appendChild(clear);
+  });
 };
 
 const setCompareTopic = (topicObj) => {
   compareTopic = topicObj;
   updateCompareUI();
-  if (getCurrentState() === 1) renderTreemap(booksData, selectedTopic);
+  // Bible, Book and Chapter states all draw the comparison.
+  renderCurrentState();
 };
 
 const setStoredTopic = (topicName) => {
@@ -2745,7 +2880,10 @@ document.querySelectorAll(".mini-state-switcher button").forEach((btn) => {
 const compareBtn = document.getElementById("compare-btn");
 if (compareBtn) {
   compareBtn.addEventListener("click", () => {
-    setCompareTopic(compareTopic ? null : snapshotCurrentTopicForCompare());
+    const pinning = !compareTopic;
+    setCompareTopic(pinning ? snapshotCurrentTopicForCompare() : null);
+    // Straight to the next step: the search field, ready for the second topic.
+    if (pinning && compareTopic && topicInput) topicInput.focus();
   });
 }
 
@@ -3530,6 +3668,11 @@ document.addEventListener("keydown", (e) => {
   setOverviewView("books");
 });
 
+const SEPARATOR_CARD_TEXT = "Jesus Christ born in Bethlehem";
+// Shown instead where the full sentence would be cut off (most HD and
+// laptop windows); the full sentence is still the card's tooltip.
+const SEPARATOR_CARD_SHORT_TEXT = "Jesus is born";
+
 const renderTreemap = (books, topic = null) => {
   if (!treemapEl) return;
   setSourceLabel("Berean Standard Bible");
@@ -3586,7 +3729,7 @@ const renderTreemap = (books, topic = null) => {
   const topicModel = topicData
     ? buildTopicModel(topicData, (entry) => verseMatchesSubtopic(entry.subtopics))
     : null;
-  const compareModel = compareTopic ? buildTopicModel(compareTopic) : null;
+  const compareModel = getActiveCompareModel();
   treemapEl.classList.toggle("is-comparing", Boolean(compareModel));
 
   treemapEl.innerHTML = "";
@@ -3633,19 +3776,26 @@ const renderTreemap = (books, topic = null) => {
     const titleBar = document.createElement("div");
     titleBar.className = "card-title-bar";
     titleBar.textContent = item.displayName;
-    titleBar.classList.add("is-clickable");
-    titleBar.title = "Click to open Book view";
-    titleBar.addEventListener("click", (e) => {
-      e.stopPropagation();
-      goToBookView(item.id);
-    });
+    if (item.isSeparator) {
+      // Not a book: nothing to open. Its one line of text is also the
+      // tooltip, for cards too small to show it (see below).
+      titleBar.title = SEPARATOR_CARD_TEXT;
+      card.title = SEPARATOR_CARD_TEXT;
+    } else {
+      titleBar.classList.add("is-clickable");
+      titleBar.title = "Click to open Book view";
+      titleBar.addEventListener("click", (e) => {
+        e.stopPropagation();
+        goToBookView(item.id);
+      });
+    }
 
     card.appendChild(titleBar);
 
     if (item.isSeparator) {
       const separatorText = document.createElement("div");
       separatorText.className = "separator-text";
-      separatorText.textContent = "Jesus Christ born in Bethlehem";
+      separatorText.textContent = SEPARATOR_CARD_TEXT;
       card.appendChild(separatorText);
     } else {
       // Chapter cells: one square per chapter, in order, shaded by how many
@@ -3736,7 +3886,7 @@ const renderTreemap = (books, topic = null) => {
               tooltipText += "\n";
               // Says what the click will do: read the chapter, or (pinned
               // topic involved) list the verses.
-              tooltipText += `\n${hitsB.length ? OVERVIEW_CELL_COMPARE_CLICK_HINT : OVERVIEW_CELL_CLICK_HINT}`;
+              tooltipText += `\n${OVERVIEW_CELL_CLICK_HINT}`;
             }
             showPlainTooltip(e, tooltipText);
             markCardPinLineHover(card);
@@ -3748,53 +3898,12 @@ const renderTreemap = (books, topic = null) => {
           });
           cell.addEventListener("click", (e) => {
             e.stopPropagation();
-            // The current topic's verses if it has any here, otherwise the
-            // pinned comparison topic's.
-            if (hits.length && hitsB.length) {
-              // Both topics touch this chapter: one list of every verse from
-              // either, each tagged with the topic(s) it belongs to.
-              const merged = new Map();
-              const add = (hit, tag) => {
-                const entry = merged.get(hit.verse) || { ...hit, subtopics: [], tags: [] };
-                entry.tags.push(tag);
-                entry.subtopics.push(...hit.subtopics);
-                merged.set(hit.verse, entry);
-              };
-              hits.forEach((hit) => add(hit, topicData.name));
-              hitsB.forEach((hit) => add(hit, compareTopic.name));
-              const list = Array.from(merged.values())
-                .sort((a, b) => a.verse - b.verse)
-                .map((entry) => ({
-                  ...entry,
-                  subtopics: [`[${entry.tags.join(" + ")}]`, ...new Set(entry.subtopics)]
-                }));
-              showVerseModal(
-                item.id,
-                item.displayName,
-                toVersePositions(list),
-                `${topicData.name} + ${compareTopic.name}`,
-                { chapterNumber: chapter, initialVerse: list[0].verse }
-              );
-              return;
-            }
-            if (hits.length) {
-              // The current topic's verses: go straight to the chapter, at
-              // the first of them, where the Chapter view highlights them
-              // all in context. (Was a popup list until Nov 2026; the count
-              // badge still opens that list for the whole book.)
-              hideTooltip();
-              openChapterInState3(item.id, chapter, hits[0].verse);
-              return;
-            }
-            // Only the pinned comparison topic is here, and the Chapter view
-            // can highlight just the current topic - so list them instead.
-            showVerseModal(
-              item.id,
-              item.displayName,
-              toVersePositions(hitsB),
-              compareTopic.name,
-              { chapterNumber: chapter, initialVerse: hitsB[0].verse }
-            );
+            // Straight to the chapter, at the first verse of the current
+            // topic (or of the pinned one, if only that is here). The
+            // Chapter state highlights both topics while comparing, so no
+            // popup list is needed. (Count badges still open one.)
+            hideTooltip();
+            openChapterInState3(item.id, chapter, (hits.length ? hits : hitsB)[0].verse);
           });
         }
         lines.appendChild(cell);
@@ -3849,6 +3958,27 @@ const renderTreemap = (books, topic = null) => {
   });
 
   treemapEl.appendChild(fragment);
+
+  // The "~0 AD" card shows the longest wording that fits whole - the full
+  // sentence, else the short one, else just its heading - rather than text
+  // cut off mid-word. The full sentence is always its tooltip.
+  treemapEl.querySelectorAll(".card--separator").forEach((separatorCard) => {
+    const text = separatorCard.querySelector(".separator-text");
+    if (!text) return;
+    const fits = () => {
+      const cardRect = separatorCard.getBoundingClientRect();
+      return text.getBoundingClientRect().bottom <= cardRect.bottom - 2
+        && text.scrollWidth <= text.clientWidth + 1;
+    };
+    text.hidden = false;
+    text.classList.remove("separator-text--short");
+    text.textContent = SEPARATOR_CARD_TEXT;
+    if (fits()) return;
+    // The short wording also gets tighter spacing (see the CSS class).
+    text.classList.add("separator-text--short");
+    text.textContent = SEPARATOR_CARD_SHORT_TEXT;
+    if (!fits()) text.hidden = true;
+  });
 };
 
 const renderBookView = (bookId, topic = null) => {
@@ -4241,12 +4371,30 @@ const renderBookView = (bookId, topic = null) => {
       }
     });
 
+    // While comparing: which verses of this chapter the pinned topic cites.
+    const compareBookModel = getActiveCompareModel();
+    const compareVerses = new Set(
+      ((compareBookModel && compareBookModel.books[bookId] && compareBookModel.books[bookId].chapters.get(chapterNumber)) || [])
+        .map((hit) => hit.verse)
+    );
+
     for (let verse = 1; verse <= verseTotal; verse += 1) {
       const cell = document.createElement("div");
       cell.className = "chapter-cell";
       cell.dataset.verse = String(verse);
       const entry = entryByVerse.get(verse);
-      if (entry) {
+      if (compareBookModel) {
+        // Blue = current topic, pink = pinned, split = both (as in the
+        // Bible state); the Testament hues and whole-chapter look step aside.
+        const inPinned = compareVerses.has(verse);
+        if (entry || inPinned) {
+          cell.classList.add(
+            "chapter-cell--hit",
+            "chapter-cell--l4",
+            entry && inPinned ? "chapter-cell--ab" : (entry ? "chapter-cell--a" : "chapter-cell--b")
+          );
+        }
+      } else if (entry) {
         cell.classList.add("chapter-cell--hit", "chapter-cell--l4");
         if (entry.wholeChapter) cell.classList.add("chapter-cell--whole");
         applyReferenceKindClass(
@@ -4272,11 +4420,17 @@ const renderBookView = (bookId, topic = null) => {
       const cell = e.target.closest(".chapter-cell--hit");
       if (!cell) return;
       const verse = Number(cell.dataset.verse);
-      const entry = entryByVerse.get(verse);
+      const entry = entryByVerse.get(verse) || { subtopics: [], wholeChapter: false };
       const verseText = getVerseText(bookId, chapterNumber, verse) || "";
       const subtopicText = entry.subtopics.join("; ");
       const sections = [`${bookName} ${chapterNumber}:${verse}`];
       if (verseText) sections.push(verseText);
+      if (compareBookModel) {
+        const inTopics = [];
+        if (entryByVerse.has(verse)) inTopics.push(topicData?.name || "current topic");
+        if (compareVerses.has(verse)) inTopics.push(compareTopic.name);
+        sections.push(`In: ${inTopics.join(" + ")}`);
+      }
       if (subtopicText) sections.push(subtopicText.length > 260 ? `${subtopicText.slice(0, 260)}...` : subtopicText);
       if (entry.wholeChapter) sections.push("Cited as part of the whole chapter, not verse by verse.");
       sections.push(BOOK_VIEW_CELL_CLICK_HINT);
@@ -4576,6 +4730,10 @@ const renderReadView = (bookId, topic = null) => {
 
   const verseList = document.createElement("div");
   verseList.className = "chapter-verses";
+  const readCompareModel = getActiveCompareModel();
+  const readCompareVerses = readCompareModel
+    ? new Set(((readCompareModel.books[bookId] && readCompareModel.books[bookId].chapters.get(chapterNumber)) || []).map((hit) => hit.verse))
+    : null;
   let selectedRow = null;
   let firstTopicRow = null;
 
@@ -4586,6 +4744,12 @@ const renderReadView = (bookId, topic = null) => {
     verseRow.className = "chapter-verse";
 
     const isHighlighted = highlightedVerses.has(verseNumber);
+    // While comparing, a coloured bar down the left edge says which topic
+    // each verse belongs to: blue = current, pink = pinned, both = both.
+    if (readCompareVerses) {
+      if (isHighlighted) verseRow.classList.add("is-compare-current");
+      if (readCompareVerses.has(verseNumber)) verseRow.classList.add("is-compare-pinned");
+    }
     const isCurrentVerse = selectedReadReference
       && selectedReadReference.chapter === chapterNumber
       && selectedReadReference.verse === verseNumber;
@@ -4818,6 +4982,52 @@ const setupVersesMiniMap = (listEl, rows, contiguous) => {
   scheduleVersesMiniMapDraw();
 };
 
+// What the Verses state lists while a comparison is running: the current
+// topic's verses (the default, and all it shows otherwise), the pinned
+// topic's, or both merged. Session only, like the pin itself.
+let versesCompareShow = "current"; // "current" | "pinned" | "both"
+
+// Builds the Verses-state list for the "pinned" and "both" choices. Every
+// record is tagged a (current topic), b (pinned) or ab (in both) so its row
+// can carry the compare colours; the result is in Bible order.
+const mergeCompareVerseLists = (currentList, pinnedModel, mode) => {
+  const pinned = [];
+  BOOK_ORDER.forEach((bookId) => {
+    const bookHits = pinnedModel.books[bookId];
+    if (!bookHits) return;
+    bookHits.verses.forEach((hit) => {
+      pinned.push({
+        bookId,
+        refText: hit.ref,
+        chapter: hit.chapter,
+        verse: hit.verse,
+        absoluteVerse: hit.ordinal,
+        subtopics: hit.subtopics,
+        rawRefs: [hit.ref],
+        wholeChapter: hit.wholeChapter,
+        compareTag: "b"
+      });
+    });
+  });
+  if (mode === "pinned") return pinned;
+
+  const keyOf = (v) => `${v.bookId}|${v.chapter}|${v.verse}`;
+  const byKey = new Map();
+  currentList.forEach((v) => byKey.set(keyOf(v), { ...v, compareTag: "a" }));
+  pinned.forEach((v) => {
+    const existing = byKey.get(keyOf(v));
+    if (existing) {
+      existing.compareTag = "ab";
+      existing.subtopics = [...new Set([...existing.subtopics, ...v.subtopics])];
+    } else {
+      byKey.set(keyOf(v), v);
+    }
+  });
+  const bookRank = new Map(BOOK_ORDER.map((id, index) => [id, index]));
+  return Array.from(byKey.values()).sort((a, b) =>
+    (bookRank.get(a.bookId) - bookRank.get(b.bookId)) || (a.chapter - b.chapter) || (a.verse - b.verse));
+};
+
 const renderVersesView = (topic = null) => {
   const listEl = document.getElementById("verses-list");
   // Hidden until this render has rows for it (setupVersesMiniMap below);
@@ -4857,7 +5067,12 @@ const renderVersesView = (topic = null) => {
   // The sort choice only exists while there is something to group by: the
   // topic has subtopics and none is selected (a selected subtopic is already
   // a single group, shown flat in Bible order).
-  const canGroup = subtopicFilterInfo.enabled && !selectedSubtopic;
+  // While comparing, the list can show the pinned topic's verses or both
+  // (the switch is in the header's compare line). Those two are always in
+  // Bible order: the subtopic groups belong to the current topic only.
+  const listCompareModel = getActiveCompareModel();
+  const showMode = listCompareModel ? versesCompareShow : "current";
+  const canGroup = subtopicFilterInfo.enabled && !selectedSubtopic && showMode === "current";
   const useGroups = canGroup && versesSortMode === "subtopic";
   if (sortEl) {
     sortEl.hidden = !canGroup;
@@ -4866,8 +5081,12 @@ const renderVersesView = (topic = null) => {
     });
   }
 
-  const orderedBookIds = getOrderedReferencedBookIds(topic);
-  const flatVerses = getVisibleTopicVerseRefs(topic);
+  let orderedBookIds = getOrderedReferencedBookIds(topic);
+  let flatVerses = getVisibleTopicVerseRefs(topic);
+  if (showMode !== "current") {
+    flatVerses = mergeCompareVerseLists(flatVerses, listCompareModel, showMode);
+    orderedBookIds = [...new Set(flatVerses.map((v) => v.bookId))];
+  }
   const fragment = document.createDocumentFragment();
   const totalCount = flatVerses.length;
   let groupCount = 0;
@@ -4910,6 +5129,7 @@ const renderVersesView = (topic = null) => {
     item.setAttribute("role", "button");
     const kind = getReferenceKindFromData({ subtopics: v.subtopics, refs: v.rawRefs, bookId: v.bookId });
     applyReferenceKindClass(item, "verses-list-item", kind);
+    if (v.compareTag) item.classList.add(`verses-list-item--cmp-${v.compareTag}`);
 
     const refEl = document.createElement("div");
     refEl.className = "verses-list-ref";

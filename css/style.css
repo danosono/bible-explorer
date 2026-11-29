@@ -1034,6 +1034,18 @@ body[data-state="4"] .state--read {
 	letter-spacing: 0.05em;
 }
 
+/* The short wording ("Jesus is born"), used on cards too small for the full
+   sentence: tighter, so it fits as many of those as possible. */
+.separator-text--short {
+	padding: 22px 3px 3px;
+	line-height: 1.25;
+	letter-spacing: 0;
+}
+
+.separator-text[hidden] {
+	display: none;
+}
+
 .card--separator .pin-lines {
 	display: none;
 }
@@ -1297,6 +1309,11 @@ body[data-state="4"] .state--read {
 
 .verse-cells .chapter-cell--hit {
 	background: rgb(var(--cell-rgb) / var(--cell-alpha));
+}
+
+.verse-cells .chapter-cell--hit.chapter-cell--ab {
+	background: linear-gradient(135deg, rgb(95 200 255) 50%, rgb(255 110 190) 50%);
+	box-shadow: none;
 }
 
 .verse-cells .chapter-cell--hit.chapter-cell--whole {
@@ -2612,6 +2629,63 @@ tip .tip-block:last-child:not(:first-child) {
 	display: none;
 }
 
+/* Verses state while comparing: the "List shows" switch in the header line,
+   and a bar down each row's left edge in the compare colours when the list
+   holds the pinned topic or both. !important for the same reason as the
+   Chapter state's bars (the Testament row styles would win otherwise). */
+.compare-show-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 10px;
+	font-size: 0.82rem;
+}
+
+.compare-show-btn span:last-child {
+	max-width: 30ch;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* The active choice: a clearly stronger blue fill, bright border and white
+   bold text - visible at a glance without glaring. (A solid white button
+   with a glow was tried first and was far too much.) */
+.compare-show-btn {
+	opacity: 0.85;
+}
+
+.compare-show-btn:hover {
+	opacity: 1;
+}
+
+.compare-show-btn[aria-pressed="true"] {
+	opacity: 1;
+	background: rgba(95, 200, 255, 0.42);
+	border-color: rgba(150, 220, 255, 0.95);
+	color: #ffffff;
+	font-weight: 600;
+}
+
+.verses-list-item--cmp-a {
+	box-shadow: inset 6px 0 0 rgb(95 200 255) !important;
+}
+
+.verses-list-item--cmp-b {
+	box-shadow: inset 6px 0 0 rgb(255 110 190) !important;
+}
+
+.verses-list-item--cmp-ab {
+	box-shadow: inset 6px 0 0 rgb(95 200 255), inset 12px 0 0 rgb(255 110 190) !important;
+}
+
+/* The compare line in the Book / Chapter / Verses headers: its text is a
+   phrase or a sentence, so it may run long and wrap. */
+.compare-chip-item.compare-note-text span:last-child {
+	max-width: none;
+	white-space: normal;
+}
+
 .compare-chip-item {
 	display: inline-flex;
 	align-items: center;
@@ -2624,6 +2698,14 @@ tip .tip-block:last-child:not(:first-child) {
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	max-width: 32ch;
+}
+
+/* The "pinned, now choose another topic" prompt is a sentence, not a name:
+   let it run to its full length. */
+.compare-chip-item span.compare-chip-prompt {
+	max-width: none;
+	white-space: normal;
+	color: var(--text-1);
 }
 
 .compare-swatch {
@@ -2659,16 +2741,23 @@ tip .tip-block:last-child:not(:first-child) {
 	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
+.compare-chip-status {
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: rgba(255, 110, 190, 0.22);
+	color: var(--text-1);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+}
+
 .compare-chip-clear {
-	width: 22px;
-	height: 22px;
-	padding: 0;
-	border-radius: 50%;
+	padding: 3px 10px;
+	border-radius: 999px;
 	border: 1px solid rgba(255, 110, 190, 0.6);
 	background: transparent;
 	color: var(--text-1);
-	font-size: 1rem;
-	line-height: 1;
+	font-size: 0.85rem;
+	line-height: 1.2;
 	cursor: pointer;
 }
 
@@ -2977,6 +3066,29 @@ tip .tip-block:last-child:not(:first-child) {
 	border-color: rgba(157, 227, 212, 0.6);
 	background: rgba(157, 227, 212, 0.15);
 	box-shadow: 0 0 8px rgba(157, 227, 212, 0.25);
+}
+
+/* Chapter state while comparing two topics: the verse is tinted and gets a
+   bar down its left edge in the compare colours (blue = current topic, pink
+   = pinned topic, both = both). !important on purpose: these must beat the
+   Testament tints (.chapter-verse--ot/--nt) and the current-verse glow,
+   which are declared later and animate box-shadow. */
+.chapter-verse.is-compare-current {
+	border-color: rgba(95, 200, 255, 0.75) !important;
+	background: rgba(95, 200, 255, 0.16) !important;
+	box-shadow: inset 6px 0 0 rgb(95 200 255) !important;
+}
+
+.chapter-verse.is-compare-pinned {
+	border-color: rgba(255, 110, 190, 0.75) !important;
+	background: rgba(255, 110, 190, 0.15) !important;
+	box-shadow: inset 6px 0 0 rgb(255 110 190) !important;
+}
+
+.chapter-verse.is-compare-current.is-compare-pinned {
+	border-color: rgba(255, 255, 255, 0.6) !important;
+	background: linear-gradient(90deg, rgba(95, 200, 255, 0.2), rgba(255, 110, 190, 0.2)) !important;
+	box-shadow: inset 6px 0 0 rgb(95 200 255), inset 12px 0 0 rgb(255 110 190) !important;
 }
 
 .chapter-verse--ot {
