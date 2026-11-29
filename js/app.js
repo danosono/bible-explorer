@@ -256,6 +256,16 @@ const DATASET_CONFIG = {
     countNoun: "types",
     defaultTopic: "Joseph — Type of Christ",
     note: "Old Testament figures who foreshadow Jesus — from the Gospelgo World game's quests."
+  },
+  // Not a file: the verses of a shared link (?refs=...), see readSharedLink.
+  // Its label is set from the link's ?from= source when one is recognised.
+  shared: {
+    file: null,
+    label: "Shared link",
+    placeholder: "Shared verses",
+    countNoun: "lists",
+    defaultTopic: "Shared verses",
+    note: "These verses came from a link, not from one of Bible Explorer's own datasets."
   }
 };
 const PROPHECY_AGGREGATE_TOPICS = [
@@ -1696,6 +1706,9 @@ const getStoredDatasetMode = () => {
 };
 
 const setStoredDatasetMode = (mode) => {
+  // A shared link's verses exist only while that link is open - never the
+  // dataset to come back to on the next visit.
+  if (mode === "shared") return;
   try {
     localStorage.setItem(STORED_DATASET_KEY, mode);
   } catch (error) {
@@ -1721,6 +1734,18 @@ const buildStateUrl = () => {
     url.searchParams.set("subtopic", selectedSubtopic);
   } else {
     url.searchParams.delete("subtopic");
+  }
+
+  // A shared link's position is its own refs, not a dataset + topic name.
+  if (activeDatasetMode === SHARED_DATASET_MODE && sharedLink) {
+    url.searchParams.delete("dataset");
+    url.searchParams.delete("topic");
+    url.searchParams.set("refs", sharedLink.refsParam);
+    if (sharedLink.from) url.searchParams.set("from", sharedLink.from);
+    else url.searchParams.delete("from");
+  } else {
+    url.searchParams.delete("refs");
+    url.searchParams.delete("from");
   }
 
   const stateValue = getCurrentState();
@@ -1865,12 +1890,14 @@ const applyUrlNavState = (params) => {
 // pushed. Callers set isRestoringHistory around this, same as
 // applyUrlNavState, so it can't push new entries mid-restore.
 const applyUrlTopicState = async (params) => {
-  const urlDatasetMode = params.get("dataset");
-  const urlTopic = params.get("topic");
+  const isSharedLink = readSharedLink(params);
+  const urlDatasetMode = isSharedLink ? SHARED_DATASET_MODE : params.get("dataset");
+  const urlTopic = isSharedLink ? SHARED_TOPIC_NAME : params.get("topic");
   const urlSubtopic = params.get("subtopic");
   const targetMode = urlDatasetMode && DATASET_CONFIG[urlDatasetMode] ? urlDatasetMode : activeDatasetMode;
 
-  if (targetMode !== activeDatasetMode) {
+  if (targetMode !== activeDatasetMode || isSharedLink) {
+    // (Also when already on a shared link: Back/Forward may hold a different one.)
     if (datasetModeSelect) datasetModeSelect.value = targetMode;
     await switchDataset(targetMode, { forceTopic: urlTopic || undefined, skipHistoryPush: true });
   } else {
@@ -1893,6 +1920,110 @@ const applyUrlTopicState = async (params) => {
     renderSubtopicFilterControl();
     renderCurrentState();
   }
+};
+
+// ---- Shared verse links (?refs=...) ----------------------------------------
+// Another app (Bible Peruser, any GospelGo app, or anyone else) can open
+// Bible Explorer on a list of verses: ?refs=GEN.3.15,GAL.4.4-5,PSA.23
+// The format is documented for senders in docs/shared-verse-links.md.
+//
+// Safe by construction: the link carries verse REFERENCES and nothing else.
+// Each one is read as book id + numbers and checked against the Bible text;
+// anything that doesn't parse or doesn't exist is dropped, and nothing from
+// the link is ever shown as text - the name, the labels and the verse text
+// are all this app's own. The most a hand-made link can do is choose which
+// real verses to light up. (No title or note is accepted, on purpose: free
+// text would let a link put words on this site under its name.)
+//
+// The verses become the one topic of a synthetic dataset ("shared"), so
+// every state, the mini-map and compare work on them unchanged.
+const SHARED_DATASET_MODE = "shared";
+const SHARED_TOPIC_NAME = "Shared verses";
+const SHARED_LINK_MAX_VERSES = 1000;
+const SHARED_LINK_MAX_PARAM_LENGTH = 12000;
+// ?from= is matched against this list; the label shown is ours, never the
+// link's. Anything else is ignored.
+const SHARED_LINK_SOURCES = {
+  peruser: "Bible Peruser",
+  places: "Bible Places",
+  verselist: "Verse List",
+  gomap: "GoMap",
+  gospelgo: "Gospel Go"
+};
+let sharedLink = null; // { refsParam, from, topicObj }
+
+const parseSharedRefs = (refsText) => {
+  const index = getVerseIndex();
+  if (!index || !refsText) return null;
+  const perBook = new Map();
+  const kept = [];
+  let verseCount = 0;
+  const tokens = String(refsText).slice(0, SHARED_LINK_MAX_PARAM_LENGTH).split(/[,;]/);
+  for (const rawToken of tokens) {
+    if (verseCount >= SHARED_LINK_MAX_VERSES) break;
+    const match = rawToken.trim().toUpperCase().match(/^([1-3]?[A-Z]{2,3})\.(\d{1,3})(?:\.(\d{1,3})(?:-(\d{1,3}))?)?$/);
+    if (!match) continue;
+    const bookId = match[1];
+    const bookIndex = index.books[bookId];
+    const chapter = Number(match[2]);
+    const chapterMax = bookIndex ? bookIndex.chapterMax[chapter - 1] : 0;
+    if (!chapterMax) continue;
+    // BOOK.CH = the whole chapter; BOOK.CH.V = one verse; BOOK.CH.V-V = a
+    // range inside that chapter.
+    const first = match[3] ? Number(match[3]) : 1;
+    const last = match[3] ? (match[4] ? Number(match[4]) : first) : chapterMax;
+    if (first < 1 || first > chapterMax || last < first) continue;
+    const end = Math.min(last, chapterMax);
+    if (!perBook.has(bookId)) perBook.set(bookId, new Map());
+    const verses = perBook.get(bookId);
+    let added = false;
+    for (let verse = first; verse <= end && verseCount < SHARED_LINK_MAX_VERSES; verse += 1) {
+      const key = chapter * 1000 + verse;
+      if (verses.has(key)) continue;
+      verses.set(key, { chapter, verse });
+      verseCount += 1;
+      added = true;
+    }
+    if (added) kept.push(`${bookId}.${chapter}${match[3] ? `.${first}${end > first ? `-${end}` : ""}` : ""}`);
+  }
+  if (!verseCount) return null;
+
+  const references = {};
+  BOOK_ORDER.forEach((bookId) => {
+    const verses = perBook.get(bookId);
+    if (!verses) return;
+    const bookName = BOOK_NAMES[bookId] || bookId;
+    references[bookId] = Array.from(verses.values())
+      .sort((a, b) => (a.chapter - b.chapter) || (a.verse - b.verse))
+      .map(({ chapter, verse }) => ({
+        verse: getAbsoluteVerseIndex(bookId, chapter, verse) || 1,
+        subtopics: [],
+        refs: [`${bookName} ${chapter}:${verse}`]
+      }));
+  });
+  return {
+    refsParam: kept.join(","),
+    topicObj: { name: SHARED_TOPIC_NAME, references, books: Object.keys(references) }
+  };
+};
+
+// Reads a shared link out of URL params (boot and Back/Forward). Returns
+// true when the params hold a usable one, and makes it the current link.
+const readSharedLink = (params) => {
+  const parsed = parseSharedRefs(params.get("refs"));
+  if (!parsed) return false;
+  const fromKey = String(params.get("from") || "").toLowerCase();
+  const from = Object.prototype.hasOwnProperty.call(SHARED_LINK_SOURCES, fromKey) ? fromKey : "";
+  sharedLink = { ...parsed, from };
+  DATASET_CONFIG[SHARED_DATASET_MODE].label = from ? `From ${SHARED_LINK_SOURCES[from]}` : "Shared link";
+  // The dataset list offers it only once a link has supplied one.
+  if (datasetModeSelect && !datasetModeSelect.querySelector(`option[value="${SHARED_DATASET_MODE}"]`)) {
+    const option = document.createElement("option");
+    option.value = SHARED_DATASET_MODE;
+    option.textContent = "Shared verses (from a link)";
+    datasetModeSelect.appendChild(option);
+  }
+  return true;
 };
 
 const updateDatasetUI = () => {
@@ -5460,14 +5591,16 @@ const boot = async () => {
   // Deep-link support: ?dataset=<mode>&topic=<name> overrides whatever was
   // last stored locally, so a shared link always lands on the right topic.
   const urlParams = new URLSearchParams(window.location.search);
-  const urlDatasetMode = urlParams.get("dataset");
-  const urlTopic = urlParams.get("topic");
+  // A shared verse link (?refs=...) wins over dataset/topic params.
+  const bootSharedLink = readSharedLink(urlParams);
+  const urlDatasetMode = bootSharedLink ? SHARED_DATASET_MODE : urlParams.get("dataset");
+  const urlTopic = bootSharedLink ? SHARED_TOPIC_NAME : urlParams.get("topic");
 
   if (topicInput) {
     const storedDatasetMode = getStoredDatasetMode();
     if (urlDatasetMode && DATASET_CONFIG[urlDatasetMode]) {
       activeDatasetMode = urlDatasetMode;
-    } else if (storedDatasetMode && DATASET_CONFIG[storedDatasetMode]) {
+    } else if (storedDatasetMode && DATASET_CONFIG[storedDatasetMode] && storedDatasetMode !== SHARED_DATASET_MODE) {
       activeDatasetMode = storedDatasetMode;
     }
     if (datasetModeSelect) {
@@ -5480,7 +5613,7 @@ const boot = async () => {
     if (datasetModeSelect) {
       datasetModeSelect.addEventListener("change", (e) => {
         const nextMode = e.target.value;
-        if (!DATASET_CONFIG[nextMode]) {
+        if (!DATASET_CONFIG[nextMode] || (nextMode === SHARED_DATASET_MODE && !sharedLink)) {
           e.target.value = activeDatasetMode;
           return;
         }
@@ -6975,9 +7108,15 @@ boot();
 const loadTopics = async () => {
   try {
     const config = DATASET_CONFIG[activeDatasetMode] || DATASET_CONFIG.topics;
-    const response = await fetch(config.file);
-    if (!response.ok) throw new Error("Missing topics data");
-    const rawTopicsData = await response.json();
+    let rawTopicsData;
+    if (activeDatasetMode === SHARED_DATASET_MODE) {
+      // Built from the link itself - nothing to fetch.
+      rawTopicsData = sharedLink ? { [SHARED_TOPIC_NAME]: sharedLink.topicObj } : {};
+    } else {
+      const response = await fetch(config.file);
+      if (!response.ok) throw new Error("Missing topics data");
+      rawTopicsData = await response.json();
+    }
     topicsData = activeDatasetMode === "prophecy"
       ? withProphecyAggregateTopics(rawTopicsData)
       : rawTopicsData;
