@@ -31,12 +31,12 @@ window.BOOK_METADATA = {
     notes: "See Jos. 8:32; 24:26. Commentators think that the final verses of the book were written by another person, likely the high priest Phineas."
   },
   JDG: {
-    author: "Unknown",
+    author: "Unknown (traditionally Samuel)",
     date: "1085-971 BC",
     notes: "Jewish tradition attributes the book to Samuel. Style and vocabulary suggest it was written in the Davidic period."
   },
   RUT: {
-    author: "Unknown",
+    author: "Unknown (traditionally Samuel)",
     date: "1085-971 BC",
     notes: "Jewish tradition attributes the book to Samuel. Style and vocabulary is similar to Judges, thus suggesting it was written in the Davidic period."
   },
@@ -44,6 +44,23 @@ window.BOOK_METADATA = {
     author: "Samuel, Nathan, Gad",
     date: "1030-931 BC",
     notes: "The writers of the book are traditionally identified using 1Ch. 29:29."
+  },
+  // DRAFT entries (2SA, 1KI, 2KI), added Nov 2026 because the three books
+  // were missing. Not yet checked against the cited source - Danny to verify.
+  '2SA': {
+    author: "Samuel, Nathan, Gad",
+    date: "1030-931 BC",
+    notes: "1 and 2 Samuel were originally one book. The writers are traditionally identified using 1Ch. 29:29; Samuel's death is recorded in 1Sa. 25:1, so the later history is attributed to Nathan and Gad."
+  },
+  '1KI': {
+    author: "Unknown (traditionally Jeremiah)",
+    date: "560-540 BC",
+    notes: "1 and 2 Kings were originally one book. Jewish tradition attributes it to Jeremiah. The last event recorded (2Ki. 25:27-30) dates to about 561 BC, so the book was completed during the exile."
+  },
+  '2KI': {
+    author: "Unknown (traditionally Jeremiah)",
+    date: "560-540 BC",
+    notes: "1 and 2 Kings were originally one book. Jewish tradition attributes it to Jeremiah. The last event recorded (2Ki. 25:27-30) dates to about 561 BC, so the book was completed during the exile."
   },
   JOB: {
     author: "Unknown",
@@ -64,11 +81,6 @@ window.BOOK_METADATA = {
     author: "Solomon",
     date: "around 940 BC",
     notes: "See Son. 1:1."
-  },
-  JOS: {
-    author: "Joshua, Phineas (?)",
-    date: "1370 BC",
-    notes: "See Jos. 8:32; 24:26. Commentators think that the final verses of the book were written by another person, likely the high priest Phineas."
   },
   AMO: {
     author: "Amos",

@@ -79,7 +79,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/normalize.css" />
-    <link rel="stylesheet" href="css/style.css?v=27" />
+    <link rel="stylesheet" href="css/style.css?v=29" />
     <link rel="stylesheet" href="https://unpkg.com/aos@next/dist/aos.css" />
   </head>
   <body>
@@ -396,6 +396,13 @@
                 title="Read every verse for this topic in one list"
                 hidden
               ></button>
+              <div class="jump-control verses-sort book-order" id="book-order" role="group" aria-label="Book order">
+                <button type="button" class="jump-button" data-book-order="canon" title="Bible order, Genesis to Revelation">Canon</button>
+                <button type="button" class="jump-button" data-book-order="date" title="Order the books by when they were written">Date</button>
+                <button type="button" class="jump-button" data-book-order="author" title="Keep each author's books together, earliest author first">Author</button>
+                <button type="button" class="jump-button" data-book-order="genre" title="Group the books by kind: Law, History, Poetry...">Genre</button>
+              </div>
+              <div class="topic-spread" id="topic-spread" hidden></div>
             </div>
             <div class="treemap" id="treemap"></div>
           </div>
@@ -670,8 +677,8 @@
         >
       </footer>
     </div>
-    <script src="js/book-metadata.js?v=1"></script>
-    <script src="js/app.js?v=84"></script>
+    <script src="js/book-metadata.js?v=3"></script>
+    <script src="js/app.js?v=86"></script>
     <script src="https://unpkg.com/aos@next/dist/aos.js"></script>
     <script>
       AOS.init();

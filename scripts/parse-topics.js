@@ -1,26 +1,14 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { BOOK_IDS } = require('./lib/naves-book-ids');
-
-// Book verse counts (from your BSB data)
-const BOOK_VERSE_COUNTS = {
-  GEN: 1533, EXO: 1213, LEV: 859, NUM: 1288, DEU: 959,
-  JOS: 658, JDG: 618, RUT: 85, "1SA": 822, "2SA": 695,
-  "1KI": 816, "2KI": 719, "1CH": 942, "2CH": 936, EZR: 280,
-  NEH: 406, EST: 210, JOB: 1070, PSA: 2461, PRO: 915,
-  ECC: 222, SNG: 117, ISA: 1292, JER: 1364, LAM: 154,
-  EZK: 1273, DAN: 357, HOS: 197, JOL: 73, AMO: 146,
-  OBA: 21, JON: 48, MIC: 105, NAM: 47, HAB: 56,
-  ZEP: 53, HAG: 38, ZEC: 211, MAL: 55,
-  MAT: 1071, MRK: 678, LUK: 1151, JHN: 879, ACT: 1007,
-  ROM: 433, "1CO": 437, "2CO": 257, GAL: 149, EPH: 155,
-  PHP: 104, COL: 95, "1TH": 89, "2TH": 47, "1TI": 113,
-  "2TI": 83, TIT: 46, PHM: 25, HEB: 303, JAS: 108,
-  "1PE": 105, "2PE": 61, "1JN": 105, "2JN": 13, "3JN": 14,
-  JUD: 25, REV: 404
-};
+const { loadBibleData, getAbsoluteVerseIndex } = require('./lib/bsb-shared');
 
 const unknownBookCounts = new Map();
+
+// Citations to a chapter or verse the BSB text doesn't have (Nave's own
+// errors or other versifications, e.g. "1Sa 21:27"). Left out of the dataset
+// and listed in data/topics-parse-report.json.
+const missingVerseRefs = [];
 
 // Nave's (at least this digitized source) cites these one-chapter books by
 // chapter number alone - e.g. "Jude 1", "Phm 1" - instead of "Jude 1:1". The
@@ -99,20 +87,14 @@ function parseVerseReference(ref) {
   };
 }
 
-function calculateVersePosition(bookId, chapter, verse) {
-  // Calculate absolute verse position in book
-  // This is simplified; assumes verses are sequential by chapter
-  const totalVersesInBook = BOOK_VERSE_COUNTS[bookId] || 1000;
-  
-  // Rough calculation: position = (chapter - 1) * avg_verses_per_chapter + verse
-  // For more accuracy, we'd need chapter breakdowns
-  const avgVersesPerChapter = totalVersesInBook / 150; // rough avg ~130 chapters
-  const position = Math.min(
-    totalVersesInBook,
-    Math.max(1, Math.round((chapter - 1) * avgVersesPerChapter + verse))
-  );
-  
-  return position;
+// Highest verse number in a chapter of the BSB text, or 0 if the chapter
+// doesn't exist. (Not verseCount: the BSB omits a few variant verses, so a
+// chapter's last verse number can be higher than its number of verses.)
+function getChapterMaxVerse(bibleData, bookId, chapter) {
+  const book = bibleData[bookId];
+  const chapterData = book && Array.isArray(book.chapters) ? book.chapters[chapter - 1] : null;
+  if (!chapterData || !Array.isArray(chapterData.verses)) return 0;
+  return chapterData.verses.reduce((max, entry) => Math.max(max, Number(entry.n ?? entry.number) || 0), 0);
 }
 
 const splitTopicName = (name) => {
@@ -139,6 +121,7 @@ async function parseTopics() {
     process.exit(1);
   }
   
+  const bibleData = await loadBibleData();
   const result = {};
   
   for (const topic of inputData.topics) {
@@ -179,11 +162,28 @@ async function parseTopics() {
 
       const bookMap = topicData.references[parsed.bookId];
       for (const verse of parsed.verses) {
-        const position = calculateVersePosition(parsed.bookId, parsed.chapter, verse);
-        const existing = bookMap.get(position) || { verse: position, subtopics: new Set(), refs: new Set() };
-        existing.refs.add(`${parsed.bookLabel} ${parsed.chapter}:${verse}`);
+        const refText = `${parsed.bookLabel} ${parsed.chapter}:${verse}`;
+        if (!(verse >= 1) || verse > getChapterMaxVerse(bibleData, parsed.bookId, parsed.chapter)) {
+          missingVerseRefs.push({ topic: topicName, ref: refText });
+          continue;
+        }
+        // One entry per verse, keyed by chapter:verse. This used to key on an
+        // ESTIMATED position ((chapter-1) * bookTotal/150 + verse), so different
+        // verses whose estimates collided were merged into one entry with
+        // several refs and a shared subtopic list - and everything that reads
+        // only refs[0] lost the rest ("JESUS, THE CHRIST": 4,793 verses shown
+        // as 1,927).
+        const key = `${parsed.chapter}:${verse}`;
+        const existing = bookMap.get(key) || {
+          verse: getAbsoluteVerseIndex(bibleData, parsed.bookId, parsed.chapter, verse),
+          chapter: parsed.chapter,
+          verseNumber: verse,
+          subtopics: new Set(),
+          refs: new Set()
+        };
+        existing.refs.add(refText);
         existing.subtopics.add(label);
-        bookMap.set(position, existing);
+        bookMap.set(key, existing);
       }
     }
   }
@@ -192,12 +192,17 @@ async function parseTopics() {
     const bookIds = [];
     for (const [bookId, verseMap] of Object.entries(topicData.references)) {
       const verseList = Array.from(verseMap.values())
+        .sort((a, b) => a.chapter - b.chapter || a.verseNumber - b.verseNumber)
         .map((entry) => ({
           verse: entry.verse,
           subtopics: Array.from(entry.subtopics),
           refs: Array.from(entry.refs)
-        }))
-        .sort((a, b) => a.verse - b.verse);
+        }));
+      // A topic whose only citations in a book were all missing verses.
+      if (!verseList.length) {
+        delete topicData.references[bookId];
+        continue;
+      }
       topicData.references[bookId] = verseList;
       bookIds.push(bookId);
     }
@@ -218,9 +223,17 @@ async function main() {
     console.log(`✓ Topics data written to ${outputPath}`);
     console.log(`\nParsed ${Object.keys(topics).length} topic(s)`);
     
-    for (const [name, data] of Object.entries(topics)) {
-      console.log(`  "${name}": ${data.books.length} books with ${Object.values(data.references).flat().length} total verse references`);
-    }
+    const totalEntries = Object.values(topics)
+      .reduce((sum, data) => sum + Object.values(data.references).flat().length, 0);
+    console.log(`${totalEntries.toLocaleString()} verse entries`);
+
+    const reportPath = path.join(__dirname, '..', 'data', 'topics-parse-report.json');
+    await fs.writeFile(reportPath, JSON.stringify({
+      topics: Object.keys(topics).length,
+      entries: totalEntries,
+      missingVerseRefs
+    }, null, 2));
+    console.log(`${missingVerseRefs.length} citation(s) to verses not in the BSB text left out - see ${reportPath}`);
 
     if (unknownBookCounts.size) {
       console.log('\nUnknown book labels (count):');

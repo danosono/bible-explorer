@@ -128,6 +128,39 @@ const run = (label, width, height) => {
   const matIdx = copy.findIndex((it) => it.id === 'MAT');
   console.log(`REV -> col ${copy[revIdx].colIndex}, h=${copy[revIdx].h.toFixed(1)} (${copy[revIdx].value} chars)`);
   console.log(`MAT -> col ${copy[matIdx].colIndex}, h=${copy[matIdx].h.toFixed(1)} (${copy[matIdx].value} chars)`);
+
+  // Chapter cells (mirrors assignChapterCellSizes / getBestChapterCellSize in
+  // js/app.js): the one cell size shared by every card, and any card that
+  // had to fall back to its own smaller size.
+  const top = width >= 2560 ? 44 : 34;
+  const sized = copy.filter((it) => chapterCounts[it.id]).map((it) => ({
+    id: it.id,
+    chapters: chapterCounts[it.id],
+    best: bestCellSize(chapterCounts[it.id], it.w - 40, it.h - 28 - top)
+  }));
+  const bests = sized.map((s) => s.best).sort((a, b) => a - b);
+  const shared = Math.max(bests[Math.min(CELL_OUTLIERS, bests.length - 1)], CELL_PREFERRED_MIN);
+  const fallbacks = sized.filter((s) => s.best < shared).map((s) => `${s.id}(${s.chapters} ch -> ${s.best}px)`);
+  const tightest = sized.slice().sort((a, b) => a.best - b.best).slice(0, 3).map((s) => `${s.id}=${s.best}px`);
+  console.log(`Chapter cells: shared size ${shared}px; tightest cards ${tightest.join(', ')}; own smaller size: ${fallbacks.join(', ') || 'none'}`);
+};
+
+const chapterCounts = Object.fromEntries(
+  JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'books-summary.json'), 'utf-8'))
+    .books.map((b) => [b.id, b.chapterCount])
+);
+const CELL_GAP = 2;
+const CELL_MIN = 3;
+const CELL_MAX = 14;
+const CELL_PREFERRED_MIN = 6;
+const CELL_OUTLIERS = 2;
+const bestCellSize = (count, w, h) => {
+  for (let size = CELL_MAX; size >= CELL_MIN; size -= 1) {
+    const cols = Math.floor((w + CELL_GAP) / (size + CELL_GAP));
+    if (cols < 1) continue;
+    if (Math.ceil(count / cols) * (size + CELL_GAP) - CELL_GAP <= h) return size;
+  }
+  return CELL_MIN;
 };
 
 // Representative HD/4K treemap dimensions (from prior session's hand analysis)

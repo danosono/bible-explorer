@@ -77,10 +77,56 @@ floor-clamped item count, and 1 Kings/2 Samuel placement for representative
 HD/4K dimensions - useful for re-tuning the exponent or `minHeight` without a
 browser.
 
-## Pin-line rendering
+## Chapter cells (Bible state)
+
+Since Nov 2026 the Bible state's book cards no longer draw pin-lines. Each
+card draws one `.chapter-cell` square per chapter, in reading order, wrapping
+left to right (`renderTreemap`, container `.pin-lines.chapter-cells`). A
+chapter with topic verses gets `.chapter-cell--hit` plus a count step
+`--l1`..`--l4` (1, 2-3, 4-7, 8+ distinct verses, drawn as opacity) and the
+same `--ot` / `--nt` / `--mixed` hue as pin-lines. Empty chapters draw as a
+faint outline, with or without a topic, so the card always shows the book's
+shape. Why: the 8 bands could show roughly where in a book a reference fell
+but not how many, and a chapter is the unit people navigate by.
+
+- **Verse index** - `getVerseIndex()` gives every verse one ordinal
+  (0..31,101) from the loaded Bible text, using each chapter's highest verse
+  number, not `verseCount` (the BSB omits 16 variant verses, e.g. Mark 9:44).
+- **Topic model** - `buildTopicModel(topicObj, matchesEntry)` takes a plain
+  topic object (never a topic name) and returns per-book, per-chapter lists
+  of distinct verses. It positions by **every** string in `refs`, not the
+  entry's `verse` number - see the Nave's caveat below. Refs not in the BSB
+  text are counted in `skipped` and dropped.
+- **Cell size** - `assignChapterCellSizes(items)` runs after packing: one
+  shared size (4-14px) that all but the two tightest cards can fit, never
+  below 6px; a card that can't fit it gets its own smaller size (at HD,
+  Psalms' 150 cells get 9px while everything else gets 14px).
+  `scripts/verify-treemap-packing.js` prints the result for HD and 4K.
+- **Hover / click** - a hit cell shows "Isaiah 53 · 9 verses" plus up to 6
+  refs with text; clicking opens `showVerseModal` for that chapter. The count
+  badge is the book's number of distinct verses.
+
+**Nave's positions (fixed Nov 2026)**: `scripts/parse-topics.js` used to
+place each verse by an estimate (`(chapter-1) * bookTotal/150 + verse`, from
+a hard-coded and partly wrong per-book table) and merged different verses
+that landed on the same estimate into one entry with several `refs` and one
+shared `subtopics` list. Everything that reads only `refs[0]` (the Verses
+state, the "Read all N verses" count, the Book state) under-reported: "JESUS,
+THE CHRIST" has 4,793 distinct verses but showed 1,927. The parser now keys
+entries by chapter:verse and takes the exact position from `data/bible.json`
+(`getAbsoluteVerseIndex` in `scripts/lib/bsb-shared.js`), so there is one
+entry per verse: 138,023 entries, where the old file held 123,818 entries
+carrying 138,512 refs. Citations to a chapter or verse the BSB text doesn't
+have (489, e.g. "1Sa 21:27", "Ps 57:142") are left out and listed in
+`data/topics-parse-report.json`; one topic, SHOSHANNIM, had only such a
+citation and now has no references.
+
+## Pin-line rendering (Book state)
 
 Topic/word references render as small horizontal "pin lines" inside each
-book card, positioned by vertical percentage within the book.
+chapter card, positioned by vertical percentage within the chapter. The
+Bible state used the same recipe until chapter cells replaced it (above);
+the notes on "Overview" below describe that earlier use.
 
 **Recipe note**: this was built for the Bible state (Overview/`renderTreemap`,
 book cards) and the same pattern was mirrored into the Book state

@@ -153,6 +153,13 @@ const writeStoredFlag = (key, value) => {
   }
 };
 let versesSortMode = readStoredFlag(STORED_VERSES_SORT_KEY) === "bible" ? "bible" : "subtopic";
+// Overview book order (the #book-order control): a per-viewer preference
+// like the Verses sort, deliberately not in the URL.
+const STORED_BOOK_ORDER_KEY = "bibleExplorerBookOrder";
+const BOOK_ORDER_MODES = ["canon", "date", "author", "genre"];
+let bookOrderMode = BOOK_ORDER_MODES.includes(readStoredFlag(STORED_BOOK_ORDER_KEY))
+  ? readStoredFlag(STORED_BOOK_ORDER_KEY)
+  : "canon";
 if (!readStoredFlag(STORED_VERSES_VISITED_KEY)) {
   document.body.classList.add("verses-unvisited");
 }
@@ -649,7 +656,7 @@ const getPinLineWidthPercent = (verseCount) => {
 // default ("Click to view full range") is used instead once a modal is
 // already open (e.g. hovering a verse-line/list-item inside it), where
 // there's no card-click action to describe.
-const OVERVIEW_PIN_CLICK_HINT = "Click this line indicator to view a list of verses in this book.\nClick the book card to view verses separated into chapter cards.";
+const OVERVIEW_CELL_CLICK_HINT = "Click this chapter square to list its verses.\nClick the book card to view verses separated into chapter cards.";
 const BOOK_VIEW_PIN_CLICK_HINT = "Click this line indicator to view a list of all verses in this chapter.\nClick the chapter card to view topic verses in context with all verses in this chapter.";
 
 // Number of vertical "bands" pin-lines are grouped into, so a reference's
@@ -1632,6 +1639,7 @@ const updateProofreadNotice = () => {
 
 const updateCurrentTopicLabel = () => {
   updateVersesCta();
+  updateTopicSpread();
   updateProofreadNotice();
   if (!currentTopicEl) return;
   const label = getCurrentTopicDisplayText({ includeVerseCount: true });
@@ -1948,6 +1956,277 @@ const getBookVerseTotal = (bookId) => {
     const count = Number(chapter.verseCount) || (Array.isArray(chapter.verses) ? chapter.verses.length : 0);
     return sum + count;
   }, 0);
+};
+
+// ---- Verse index + topic model -------------------------------------------
+// One ordinal per verse for the whole Bible (0..31,101), built once from the
+// loaded Bible text. Per chapter it uses the HIGHEST verse number, not
+// verseCount: the BSB omits 16 textual-variant verses (e.g. Mark 9:44), and
+// counting entries would shift every later verse in that chapter.
+let verseIndexCache = null;
+const getVerseIndex = () => {
+  if (verseIndexCache) return verseIndexCache;
+  if (!bibleData || !Object.keys(bibleData).length) return null;
+  const books = {};
+  let ordinal = 0;
+  BOOK_ORDER.forEach((bookId) => {
+    const book = bibleData[bookId];
+    const chapters = book && Array.isArray(book.chapters) ? book.chapters : [];
+    const start = ordinal;
+    const chapterMax = [];
+    const chapterStart = [];
+    chapters.forEach((chapter) => {
+      let max = 0;
+      (Array.isArray(chapter.verses) ? chapter.verses : []).forEach((entry) => {
+        const n = Number(entry.n ?? entry.number) || 0;
+        if (n > max) max = n;
+      });
+      if (!max) max = Number(chapter.verseCount) || 0;
+      chapterStart.push(ordinal);
+      chapterMax.push(max);
+      ordinal += max;
+    });
+    books[bookId] = { start, total: ordinal - start, chapterMax, chapterStart };
+  });
+  verseIndexCache = { books, total: ordinal };
+  return verseIndexCache;
+};
+
+// Turns a plain topic object ({ name, references: { BOOKID: [{ subtopics,
+// refs }] } }) into per-book, per-chapter lists of distinct verses. Takes
+// the object itself, never a topic name, so anything that can supply that
+// shape can be drawn - not only an entry in the active dataset.
+// Positions come from every string in `refs`, not the entry's `verse`
+// number: in Nave's Topics that number is an estimate and one entry can
+// carry several different verses. Refs that don't exist in the BSB text are
+// counted in `skipped` and left out.
+const buildTopicModel = (topicObj, matchesEntry = null) => {
+  const model = { books: {}, verseCount: 0, skipped: 0 };
+  const index = getVerseIndex();
+  if (!index || !topicObj || !topicObj.references) return model;
+  Object.entries(topicObj.references).forEach(([bookId, entries]) => {
+    const bookIndex = index.books[bookId];
+    if (!bookIndex || !Array.isArray(entries)) return;
+    const byVerse = new Map();
+    entries.forEach((entry) => {
+      if (!entry || (matchesEntry && !matchesEntry(entry))) return;
+      const subtopics = Array.isArray(entry.subtopics) ? entry.subtopics : [];
+      (Array.isArray(entry.refs) ? entry.refs : []).forEach((ref) => {
+        const parsed = parseChapterVerse(ref);
+        const max = parsed ? bookIndex.chapterMax[parsed.chapter - 1] : 0;
+        if (!parsed || !max || parsed.verse < 1 || parsed.verse > max) {
+          model.skipped += 1;
+          return;
+        }
+        const key = parsed.chapter * 1000 + parsed.verse;
+        let hit = byVerse.get(key);
+        if (!hit) {
+          hit = {
+            chapter: parsed.chapter,
+            verse: parsed.verse,
+            ordinal: bookIndex.chapterStart[parsed.chapter - 1] + parsed.verse - 1,
+            ref,
+            subtopics: []
+          };
+          byVerse.set(key, hit);
+        }
+        subtopics.forEach((subtopic) => {
+          if (!hit.subtopics.includes(subtopic)) hit.subtopics.push(subtopic);
+        });
+      });
+    });
+    if (!byVerse.size) return;
+    const verses = Array.from(byVerse.values()).sort((a, b) => a.ordinal - b.ordinal);
+    const chapters = new Map();
+    verses.forEach((hit) => {
+      if (!chapters.has(hit.chapter)) chapters.set(hit.chapter, []);
+      chapters.get(hit.chapter).push(hit);
+    });
+    model.books[bookId] = { verses, chapters };
+    model.verseCount += verses.length;
+  });
+  return model;
+};
+
+// Chapter cells (Overview): one square per chapter, shaded by how many
+// distinct verses of the topic fall in it.
+const CHAPTER_CELL_GAP = 2;
+const CHAPTER_CELL_MIN = 3;
+const CHAPTER_CELL_MAX = 14;
+const CHAPTER_CELL_PREFERRED_MIN = 6;
+
+const getChapterCellLevel = (count) => {
+  if (count >= 8) return 4;
+  if (count >= 4) return 3;
+  if (count >= 2) return 2;
+  return 1;
+};
+
+// Largest square size (px) at which `count` cells fit a w x h area.
+const getBestChapterCellSize = (count, w, h) => {
+  for (let size = CHAPTER_CELL_MAX; size >= CHAPTER_CELL_MIN; size -= 1) {
+    const cols = Math.floor((w + CHAPTER_CELL_GAP) / (size + CHAPTER_CELL_GAP));
+    if (cols < 1) continue;
+    const rows = Math.ceil(count / cols);
+    if (rows * (size + CHAPTER_CELL_GAP) - CHAPTER_CELL_GAP <= h) return size;
+  }
+  return CHAPTER_CELL_MIN;
+};
+
+// One cell size for (nearly) the whole view, so a cell means the same thing
+// from card to card: the largest size that all but the
+// CHAPTER_CELL_OUTLIERS tightest cards can fit, and never below the
+// preferred minimum. The tightest cards get their own smaller size instead
+// of dragging the other 64 down - at HD, Psalms' 150 chapters alone would
+// hold every card to 9px where everything else fits 14px.
+const CHAPTER_CELL_OUTLIERS = 2;
+const assignChapterCellSizes = (items) => {
+  const index = getVerseIndex();
+  if (!index) return;
+  const top = window.matchMedia("(min-width: 2560px)").matches ? 44 : 34;
+  const bests = [];
+  items.forEach((item) => {
+    if (item.isSeparator) return;
+    const bookIndex = index.books[item.id];
+    item.chapterCount = bookIndex ? bookIndex.chapterMax.length : 0;
+    if (!item.chapterCount) return;
+    // Tile padding (8px a side) + card border + the .pin-lines insets.
+    // A card with a second label line (Date / Author order) gives up its
+    // bottom strip to it.
+    let labelStrip = item.subLabel ? 4 + 12 * item.subLabel.split("\n").length : 0;
+    if (labelStrip) {
+      // ...unless the card is too short to hold both: then the cells win and
+      // the label is left to the title bar's tooltip.
+      const cols = Math.floor((item.w - 40 + CHAPTER_CELL_GAP) / (CHAPTER_CELL_PREFERRED_MIN + CHAPTER_CELL_GAP));
+      const rows = cols > 0 ? Math.ceil(item.chapterCount / cols) : Infinity;
+      const needed = rows * (CHAPTER_CELL_PREFERRED_MIN + CHAPTER_CELL_GAP) - CHAPTER_CELL_GAP;
+      if (needed > item.h - 28 - top - labelStrip) {
+        labelStrip = 0;
+        item.subLabelHidden = true;
+      }
+    }
+    if (labelStrip) item.cellAreaBottom = 10 + labelStrip;
+    item.cellBest = getBestChapterCellSize(item.chapterCount, item.w - 40, item.h - 28 - top - labelStrip);
+    bests.push(item.cellBest);
+  });
+  if (!bests.length) return;
+  bests.sort((a, b) => a - b);
+  const shared = Math.max(
+    bests[Math.min(CHAPTER_CELL_OUTLIERS, bests.length - 1)],
+    CHAPTER_CELL_PREFERRED_MIN
+  );
+  items.forEach((item) => {
+    if (item.cellBest) item.cellSize = Math.min(shared, item.cellBest);
+  });
+};
+
+// ---- Book authorship / date (from js/book-metadata.js) --------------------
+// Years and a single grouping author are derived from the same free-text
+// `date` / `author` strings the book-summary modal shows, so there is one
+// place to edit. Negative years are BC.
+const parseBookDateRange = (dateText) => {
+  const numbers = (String(dateText || "").match(/\d+/g) || []).map(Number);
+  if (!numbers.length) return null;
+  const isBC = /BC/i.test(dateText);
+  const years = numbers.map((n) => (isBC ? -n : n));
+  return { start: Math.min(...years), end: Math.max(...years) };
+};
+
+const UNKNOWN_AUTHOR = "Unknown";
+// Psalms' author string is a long list; everything else groups under the
+// first name in its string ("Moses, Joshua (?)" -> Moses).
+const BOOK_AUTHOR_KEY_OVERRIDES = { PSA: "David and others" };
+
+const bookInfoCache = {};
+const getBookInfo = (bookId) => {
+  if (bookInfoCache[bookId]) return bookInfoCache[bookId];
+  const meta = (window.BOOK_METADATA || {})[bookId] || {};
+  const range = parseBookDateRange(meta.date);
+  const firstAuthor = String(meta.author || "").split(",")[0].replace(/\(.*?\)/g, "").trim();
+  // A book written "Unknown (traditionally Samuel)" stays Unknown: it groups
+  // with the other anonymous books in Author order and is not counted as a
+  // named author in the spread line. The tradition is only a hint on its
+  // card label: a second line, "trad. Samuel" (Danny's call, Nov 2026).
+  const traditional = ((String(meta.author || "").match(/\(traditionally\s+([^)]+)\)/i) || [])[1] || "").trim();
+  const namedAuthor = BOOK_AUTHOR_KEY_OVERRIDES[bookId] || firstAuthor || UNKNOWN_AUTHOR;
+  const isTraditional = namedAuthor === UNKNOWN_AUTHOR && Boolean(traditional);
+  const info = {
+    authorKey: namedAuthor,
+    authorLabel: isTraditional ? `${UNKNOWN_AUTHOR}\ntrad. ${traditional}` : namedAuthor,
+    dateLabel: meta.date || "",
+    start: range ? range.start : null,
+    end: range ? range.end : null
+  };
+  bookInfoCache[bookId] = info;
+  return info;
+};
+
+const formatBookYear = (year) => (year < 0 ? `${-year} BC` : `AD ${year}`);
+
+// One line under the Overview header saying how widely the current topic is
+// spread: books, named authors, Testaments and the span of years in which
+// those books were written. The layout shows this; the line states it.
+const getTopicSpreadText = (model) => {
+  const bookIds = BOOK_ORDER.filter((id) => model.books[id]);
+  if (!bookIds.length) return "";
+  const parts = [`In ${bookIds.length} of ${BOOK_ORDER.length} books`];
+
+  const authors = new Set();
+  let start = null;
+  let end = null;
+  bookIds.forEach((id) => {
+    const info = getBookInfo(id);
+    if (info.authorKey !== UNKNOWN_AUTHOR) authors.add(info.authorKey);
+    if (info.start !== null && (start === null || info.start < start)) start = info.start;
+    if (info.end !== null && (end === null || info.end > end)) end = info.end;
+  });
+  if (authors.size === 1) parts.push(`author: ${[...authors][0]}`);
+  else if (authors.size > 1) parts.push(`${authors.size} named authors`);
+
+  const hasOT = bookIds.some((id) => !NT_BOOK_IDS.has(id));
+  const hasNT = bookIds.some((id) => NT_BOOK_IDS.has(id));
+  parts.push(hasOT && hasNT ? "both Testaments" : (hasOT ? "Old Testament only" : "New Testament only"));
+
+  if (start !== null && end !== null) {
+    // No year 0 between 1 BC and AD 1.
+    const span = end - start - (start < 0 && end > 0 ? 1 : 0);
+    let written = start === end
+      ? `written c. ${formatBookYear(start)}`
+      : `written c. ${formatBookYear(start)} to ${formatBookYear(end)}`;
+    if (span >= 100) written += ` (about ${(Math.round(span / 10) * 10).toLocaleString()} years)`;
+    parts.push(written);
+  }
+  return parts.join(" · ");
+};
+
+const updateTopicSpread = () => {
+  const el = document.getElementById("topic-spread");
+  if (!el) return;
+  const topicObj = selectedTopic ? topicsData[selectedTopic] : null;
+  const text = topicObj
+    ? getTopicSpreadText(buildTopicModel(topicObj, (entry) => verseMatchesSubtopic(entry.subtopics)))
+    : "";
+  el.textContent = text;
+  el.hidden = !text;
+};
+
+// ---- Book order (Overview regroup control) --------------------------------
+const GENRE_ORDER = ["law", "history", "poetry", "prophecy", "gospel", "epistle", "apocalyptic"];
+
+// Sort key per book for each order mode; ties always fall back to canonical
+// order. "author" keeps each author's books together and orders authors by
+// their earliest book, with anonymous books last.
+const getBookOrderSortKey = (mode, bookId, authorStarts) => {
+  const info = getBookInfo(bookId);
+  if (mode === "date") return info.start === null ? Infinity : info.start;
+  if (mode === "author") {
+    return info.authorKey === UNKNOWN_AUTHOR ? Infinity : authorStarts.get(info.authorKey);
+  }
+  if (mode === "genre") {
+    const index = GENRE_ORDER.indexOf(BOOK_GENRES[bookId]);
+    return index === -1 ? GENRE_ORDER.length : index;
+  }
+  return 0;
 };
 
 const setStoredTopic = (topicName) => {
@@ -2303,6 +2582,16 @@ if (versesCtaBtn) {
   versesCtaBtn.addEventListener("click", () => setState(4));
 }
 
+document.querySelectorAll("#book-order [data-book-order]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = BOOK_ORDER_MODES.includes(btn.dataset.bookOrder) ? btn.dataset.bookOrder : "canon";
+    if (mode === bookOrderMode) return;
+    bookOrderMode = mode;
+    writeStoredFlag(STORED_BOOK_ORDER_KEY, mode);
+    renderTreemap(booksData, selectedTopic);
+  });
+});
+
 document.querySelectorAll("#verses-sort [data-verses-sort]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const mode = btn.dataset.versesSort === "bible" ? "bible" : "subtopic";
@@ -2577,18 +2866,49 @@ const buildItems = (books) => {
       genre: BOOK_GENRES[book.id] || "history"
     }))
     .sort((a, b) => a.order - b.order);
-  
-  const malIndex = items.findIndex(item => item.id === "MAL");
-  if (malIndex !== -1) {
-    items.splice(malIndex + 1, 0, {
+
+  const mode = bookOrderMode;
+  if (mode !== "canon") {
+    const authorStarts = new Map();
+    items.forEach((item) => {
+      const info = getBookInfo(item.id);
+      const start = info.start === null ? Infinity : info.start;
+      if (!authorStarts.has(info.authorKey) || start < authorStarts.get(info.authorKey)) {
+        authorStarts.set(info.authorKey, start);
+      }
+    });
+    items.forEach((item) => {
+      const info = getBookInfo(item.id);
+      item.sortKey = getBookOrderSortKey(mode, item.id, authorStarts);
+      item.authorKey = info.authorKey;
+      // Second line on the card, so the new order explains itself.
+      item.subLabel = mode === "date" ? info.dateLabel : (mode === "author" ? info.authorLabel : "");
+    });
+    items.sort((a, b) => {
+      if (a.sortKey !== b.sortKey) return a.sortKey < b.sortKey ? -1 : 1;
+      if (mode === "author" && a.authorKey !== b.authorKey) return a.authorKey < b.authorKey ? -1 : 1;
+      return a.order - b.order;
+    });
+  }
+
+  // The "~0 AD" marker only means something where the books run in time
+  // order: after Malachi canonically, before the first AD book by date.
+  let separatorIndex = -1;
+  if (mode === "canon") {
+    separatorIndex = items.findIndex((item) => item.id === "MAL") + 1 || -1;
+  } else if (mode === "date") {
+    separatorIndex = items.findIndex((item) => item.sortKey > 0);
+  }
+  if (separatorIndex > 0) {
+    items.splice(separatorIndex, 0, {
       id: "SEPARATOR",
       displayName: "~0 AD",
       value: 100,
       isSeparator: true,
-      order: items[malIndex].order + 0.5
+      order: items[separatorIndex - 1].order + 0.5
     });
   }
-  
+
   return items;
 };
 
@@ -2809,6 +3129,11 @@ const renderTreemap = (books, topic = null) => {
   const rect = treemapEl.getBoundingClientRect();
   const width = Math.max(rect.width, 320);
 
+  treemapEl.dataset.order = bookOrderMode;
+  document.querySelectorAll("#book-order [data-book-order]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.bookOrder === bookOrderMode));
+  });
+
   const items = buildItems(books);
   if (isMobileLayout()) {
     const totalHeight = packTreemapMobile(items, width);
@@ -2820,9 +3145,13 @@ const renderTreemap = (books, topic = null) => {
     squarify(items, width, height);
     enforceAspectRatios(items, width, height);
   }
+  assignChapterCellSizes(items);
 
   // Get topic data if selected
   const topicData = topic && topicsData[topic] ? topicsData[topic] : null;
+  const topicModel = topicData
+    ? buildTopicModel(topicData, (entry) => verseMatchesSubtopic(entry.subtopics))
+    : null;
 
   treemapEl.innerHTML = "";
   const fragment = document.createDocumentFragment();
@@ -2883,124 +3212,86 @@ const renderTreemap = (books, topic = null) => {
       separatorText.textContent = "Jesus Christ born in Bethlehem";
       card.appendChild(separatorText);
     } else {
+      // Chapter cells: one square per chapter, in order, shaded by how many
+      // distinct verses of the topic fall in that chapter. Shares .pin-lines'
+      // positioning inside the card. Empty chapters still draw (faint), so
+      // the card always shows the book's shape and where the gaps are.
       const lines = document.createElement("div");
-      lines.className = "pin-lines";
-      
-      // Render lines based on topic data or fallback to placeholder lines
-      const visibleEntries = topicData ? getVisibleReferencesForBook(topic, item.id) : null;
-      if (visibleEntries && visibleEntries.length > 0) {
-        // Render real lines at verse position percentages
-        const verseEntries = visibleEntries;
-        const totalVerses = getBookVerseTotal(item.id) || verseCounts[item.id] || 1;
-        
-        const versePositions = verseEntries.map((entry) => {
-          const refs = Array.isArray(entry.refs) ? entry.refs : [];
-          const primaryRef = refs[0] || "";
-          const parsed = parseChapterVerse(primaryRef);
-          const chapterNumber = parsed?.chapter || entry.chapter || null;
-          const verseNumber = parsed?.verse || entry.verse || null;
-          const absoluteVerse = getAbsoluteVerseIndex(item.id, chapterNumber, verseNumber) || entry.verse || 1;
-          const percentage = (absoluteVerse / totalVerses) * 100;
+      lines.className = "pin-lines chapter-cells";
+      if (item.cellSize) lines.style.setProperty("--cell", `${item.cellSize}px`);
+      if (item.cellAreaBottom) lines.style.bottom = `${item.cellAreaBottom}px`;
 
-          return {
-            chapter: chapterNumber,
-            verse: verseNumber,
-            absoluteVerse,
-            percentage,
-            subtopics: Array.isArray(entry.subtopics) ? entry.subtopics : [],
-            refs
-          };
-        });
-        
-        // Sort by absolute verse position
-        versePositions.sort((a, b) => a.absoluteVerse - b.absoluteVerse);
-        
-        // Grouped into vertical bands by position in the book, adaptively
-        // clustering nearby groups together when the card doesn't have
-        // room to show every distinct position as its own hoverable line
-        // (see buildPinLineGroups).
-        const bands = buildPinLineGroups(versePositions, item.h, (vp) => vp.absoluteVerse);
-        bands.forEach((bandGroups) => {
-          const bandEl = document.createElement("div");
-          // Empty bands collapse to 0 height instead of reserving an equal
-          // 1/8 share like populated ones - on a small book's card, most
-          // bands are empty, and reclaiming their space is what lets the
-          // few real pin-lines render at full height instead of getting
-          // clipped by pin-line-band's overflow:hidden.
-          bandEl.className = bandGroups.length > 0 ? "pin-line-band" : "pin-line-band pin-line-band--empty";
+      const bookHits = topicModel ? topicModel.books[item.id] : null;
+      // One entry per distinct verse, for the verse modal and the count badge.
+      const totalVerses = getBookVerseTotal(item.id) || verseCounts[item.id] || 1;
+      const versePositions = bookHits
+        ? bookHits.verses.map((hit) => {
+            const absoluteVerse = getAbsoluteVerseIndex(item.id, hit.chapter, hit.verse) || 1;
+            return {
+              chapter: hit.chapter,
+              verse: hit.verse,
+              absoluteVerse,
+              percentage: (absoluteVerse / totalVerses) * 100,
+              subtopics: hit.subtopics,
+              refs: [hit.ref]
+            };
+          })
+        : [];
 
-          bandGroups.forEach((group) => {
-            const verses = group.verses;
-            const verseCount = verses.length;
-            const lineEl = document.createElement("div");
-            lineEl.className = "pin-line";
-            lineEl.style.flexBasis = `${getPinLineWidthPercent(verseCount)}%`;
+      for (let chapter = 1; chapter <= (item.chapterCount || 0); chapter += 1) {
+        const cell = document.createElement("div");
+        cell.className = "chapter-cell";
+        const hits = bookHits ? bookHits.chapters.get(chapter) : null;
+        if (hits && hits.length) {
+          const count = hits.length;
+          const refs = hits.map((hit) => hit.ref);
+          const subtopics = [...new Set(hits.flatMap((hit) => hit.subtopics))];
+          const label = `${item.displayName} ${chapter} · ${count} verse${count === 1 ? "" : "s"}`;
+          cell.classList.add("chapter-cell--hit", `chapter-cell--l${getChapterCellLevel(count)}`);
+          applyReferenceKindClass(
+            cell,
+            "chapter-cell",
+            getReferenceKindFromData({ subtopics, refs, bookId: item.id })
+          );
+          cell.dataset.chapter = String(chapter);
+          cell.dataset.count = String(count);
+          cell.setAttribute("aria-label", label);
 
-            if (group.isCluster) {
-              // Several distinct, non-adjacent verse positions merged into
-              // one line because the card didn't have room to show them
-              // individually - same "denser than normal" look as a single
-              // large range, but without forcing it thin (there's nothing
-              // to save room from here - it already IS the space-saving).
-              lineEl.classList.add("pin-line-wrapped");
-            } else if (verseCount > 10) {
-              lineEl.classList.add("pin-line-wrapped");
-              lineEl.style.height = "3px";
-            }
-
-            const subtopics = [...new Set(verses.flatMap((v) => v.subtopics))];
-            const subtopicText = subtopics.join("; ");
-            const allRefs = verses.flatMap((v) => v.refs || []);
-            const referenceKind = getReferenceKindFromData({ subtopics, refs: allRefs, bookId: item.id });
-            applyReferenceKindClass(lineEl, "pin-line", referenceKind);
-
-            if (group.isCluster) {
-              const cappedRefs = allRefs.slice(0, 6);
-              let tooltipText = buildCounterpartTooltipText(`${verseCount} verses`, cappedRefs);
-              if (allRefs.length > cappedRefs.length) {
-                tooltipText += `\n+${allRefs.length - cappedRefs.length} more`;
+          // Built on first hover: it looks up verse text for each ref.
+          let tooltipText = null;
+          cell.addEventListener("mouseenter", (e) => {
+            if (!tooltipText) {
+              const cappedRefs = refs.slice(0, 6);
+              tooltipText = buildCounterpartTooltipText(label, cappedRefs);
+              if (refs.length > cappedRefs.length) {
+                tooltipText += `\n+${refs.length - cappedRefs.length} more`;
               }
-              lineEl.addEventListener("mouseenter", (e) => {
-                showPlainTooltip(e, tooltipText);
-                markCardPinLineHover(card);
-              });
-              lineEl.addEventListener("mousemove", updateTooltipPosition);
-              lineEl.addEventListener("mouseleave", () => {
-                hideTooltip();
-                clearCardPinLineHoverSoon(card);
-              });
-              lineEl.dataset.bookId = item.id;
-            } else {
-              const refText = buildRangeRefText(verses[0], verses[verses.length - 1], verseCount);
-              lineEl.addEventListener('mouseenter', (e) => {
-                showTooltip(e, refText, subtopicText, item.id, verses[0].absoluteVerse, OVERVIEW_PIN_CLICK_HINT);
-                markCardPinLineHover(card);
-              });
-              lineEl.addEventListener('mouseleave', () => {
-                hideTooltip();
-                clearCardPinLineHoverSoon(card);
-              });
-              lineEl.dataset.verses = refText;
-              lineEl.dataset.subtopics = subtopicText;
-              lineEl.dataset.bookId = item.id;
+              tooltipText += `\n${OVERVIEW_CELL_CLICK_HINT}`;
             }
-
-            // Click handler to show verse modal
-            lineEl.style.cursor = "pointer";
-            lineEl.addEventListener("click", (e) => {
-              e.stopPropagation();
-              showVerseModal(item.id, item.displayName, versePositions, topicData.name);
-            });
-
-            bandEl.appendChild(lineEl);
+            showPlainTooltip(e, tooltipText);
+            markCardPinLineHover(card);
           });
+          cell.addEventListener("mousemove", updateTooltipPosition);
+          cell.addEventListener("mouseleave", () => {
+            hideTooltip();
+            clearCardPinLineHoverSoon(card);
+          });
+          cell.addEventListener("click", (e) => {
+            e.stopPropagation();
+            showVerseModal(
+              item.id,
+              item.displayName,
+              versePositions.filter((vp) => vp.chapter === chapter),
+              topicData.name,
+              { chapterNumber: chapter, initialVerse: hits[0].verse }
+            );
+          });
+        }
+        lines.appendChild(cell);
+      }
 
-          lines.appendChild(bandEl);
-        });
-
-        const verseCount = verseEntries.length;
-
-        // Add expand button
+      if (versePositions.length > 0) {
+        const verseCount = versePositions.length;
         const expandBtn = document.createElement("button");
         expandBtn.className = "expand-verses-btn";
         expandBtn.textContent = String(verseCount);
@@ -3011,13 +3302,21 @@ const renderTreemap = (books, topic = null) => {
           showVerseModal(item.id, item.displayName, versePositions, topicData.name);
         });
         tile.appendChild(expandBtn);
-      } else {
-        // No topic selected: keep the panel clean
       }
-      
+
       card.appendChild(lines);
+
+      const subLabelText = (item.subLabel || "").replace("\n", ", ");
+      if (item.subLabel) titleBar.title = `${item.displayName} · ${subLabelText}. Click to open Book view`;
+      if (item.subLabel && !item.subLabelHidden) {
+        const subLabel = document.createElement("div");
+        subLabel.className = "card-sub-label";
+        subLabel.textContent = item.subLabel;
+        subLabel.title = subLabelText;
+        card.appendChild(subLabel);
+      }
     }
-    
+
     tile.appendChild(card);
     
     // Add info button for book summaries (always visible for non-separator books)
