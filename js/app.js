@@ -1776,7 +1776,7 @@ const buildStateUrl = () => {
 
 // Tab/bookmark/history title for the current position, e.g.
 // "LOVE · Genesis 3 — Bible Explorer" (topic, then the Book/Chapter/Verses
-// context; just "Bible Explorer" on the bare Overview). Mirrors the parts
+// context; the full home title on the bare Overview). Mirrors the parts
 // buildStateUrl() puts in the URL, so a bookmark or history entry reads as
 // what it opens. Called from syncHistory() - the one place every committed
 // change, history restore and deep-link boot already flows through.
@@ -1801,7 +1801,7 @@ const updateDocumentTitle = () => {
     );
   }
   const context = parts.join(" · ");
-  document.title = context ? `${context} — Bible Explorer` : "Bible Explorer";
+  document.title = context ? `${context} — Bible Explorer` : "Bible Explorer: visual Bible study by topic";
 };
 
 // push: any real user action (state/book/chapter/verse, topic, subtopic,
